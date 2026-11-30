@@ -117,19 +117,11 @@ pub(crate) fn prepare_request(
     schema: &Valid<reed_compiler::Schema>,
     request: &Request,
 ) -> Result<PreparedRequest, RequestError> {
-    let ast = parse_request(request, crate::ExecutionOptions::default().token_limit)?;
-    let operation = validate_request(
-        schema,
-        request,
-        ast,
-        ValidationOptions::default().work_multiplier,
-    )?;
-    let mut prepared = coerce_request_variables(
-        schema,
-        request,
-        operation,
-        crate::ExecutionOptions::default().variable_depth_limit,
-    )?;
+    let options = crate::ExecutionOptions::default();
+    let ast = parse_request(request, options.token_limit, options.request_error_limit)?;
+    let operation = validate_request(schema, request, ast, ValidationOptions::default())?;
+    let mut prepared =
+        coerce_request_variables(schema, request, operation, options.variable_depth_limit)?;
     crate::execution::prepare_variable_literals(schema, &mut prepared, |_, _, _, _| Ok(()))
         .map_err(|error| RequestError::from(vec![*error]))?;
     Ok(prepared)
@@ -138,9 +130,11 @@ pub(crate) fn prepare_request(
 pub(crate) fn parse_request(
     request: &Request,
     token_limit: usize,
+    error_limit: usize,
 ) -> Result<Document, RequestError> {
     Document::parser()
         .token_limit(token_limit)
+        .diagnostic_limit(error_limit)
         .parse_ast(request.document.as_str(), "request.graphql")
         .map_err(|error| RequestError {
             errors: error
@@ -156,15 +150,10 @@ pub(crate) fn validate_request(
     schema: &Valid<reed_compiler::Schema>,
     request: &Request,
     ast: Document,
-    validation_work_multiplier: usize,
+    options: ValidationOptions,
 ) -> Result<PreparedOperation, RequestError> {
     let document = ast
-        .to_executable_validate_with_options(
-            schema,
-            ValidationOptions {
-                work_multiplier: validation_work_multiplier,
-            },
-        )
+        .to_executable_validate_with_options(schema, options)
         .map_err(|error| {
             error
                 .errors
@@ -297,8 +286,14 @@ mod tests {
             error.errors[0].message,
             "executable document requires too much validation work"
         );
-        let ast = parse_request(&request, ExecutionOptions::default().token_limit).unwrap();
-        assert!(validate_request(&schema, &request, ast, 64).is_ok());
+        let options = ExecutionOptions::default();
+        let ast =
+            parse_request(&request, options.token_limit, options.request_error_limit).unwrap();
+        let validation = ValidationOptions {
+            work_multiplier: 64,
+            ..ValidationOptions::default()
+        };
+        assert!(validate_request(&schema, &request, ast, validation).is_ok());
     }
 
     #[test]

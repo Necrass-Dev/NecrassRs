@@ -21,7 +21,7 @@ use reed_compiler::{
     parser::SourceSpan,
     response::{GraphQLError, JsonMap, JsonValue, ResponseDataPathSegment},
     schema::{ExtendedType, FieldDefinition, ObjectType},
-    validation::Valid,
+    validation::{Valid, ValidationOptions},
 };
 use std::{
     collections::HashMap,
@@ -117,10 +117,10 @@ pub trait Dispatcher<C> {
 /// Server-controlled execution settings.
 ///
 /// [`Default`] enables introspection, disables scalar tracing, sets the
-/// validation-work multiplier to 8, the token limit to 15,000, the argument
-/// work limit to 4,000,000, the field and list item limits to 50,000 each, and
-/// the introspection node limit to 100,000, and the variable depth limit to 128. The
-/// multiplier is applied to the number of
+/// validation-work multiplier to 8, the token limit to 15,000, the request
+/// error limit to 100, the argument work limit to 4,000,000, the field and list
+/// item limits to 50,000 each, the introspection node limit to 100,000, and the
+/// variable depth limit to 128. The multiplier is applied to the number of
 /// selection, directive, argument, and nested-value nodes physically present in
 /// the document; the minimum allowed work is 2,048. Request input cannot change
 /// these settings.
@@ -142,6 +142,17 @@ pub struct ExecutionOptions {
     /// Whitespace, commas, comments, and lexical errors count as tokens.
     /// Longer documents are rejected as syntax errors.
     pub token_limit: usize,
+    /// Maximum number of errors returned for a document that fails parsing or
+    /// validation.
+    ///
+    /// Defaults to 100. A document with more syntax or validation errors is
+    /// still rejected, but only this many errors are collected and returned:
+    /// errors past the limit are discarded as they are found, and the last
+    /// returned error says that further errors were omitted. An error for an
+    /// exceeded token, recursion, or validation-work limit is kept in place
+    /// of other errors. Zero behaves like one. This is controlled by the
+    /// application, not by GraphQL request input.
+    pub request_error_limit: usize,
     /// Maximum nesting of the introspection list fields `fields`, `inputFields`,
     /// `interfaces`, and `possibleTypes`.
     ///
@@ -219,6 +230,7 @@ impl Default for ExecutionOptions {
             validation_work_multiplier: reed_compiler::validation::ValidationOptions::default()
                 .work_multiplier,
             token_limit: 15_000,
+            request_error_limit: reed_compiler::validation::DEFAULT_DIAGNOSTIC_LIMIT,
             introspection_list_depth_limit: reed_compiler::introspection::DEFAULT_MAX_LIST_DEPTH,
             argument_work_limit: DEFAULT_ARGUMENT_WORK_LIMIT,
             field_limit: DEFAULT_FIELD_LIMIT,
@@ -455,13 +467,24 @@ where
     D: Dispatcher<C>,
 {
     let parse = operation_span.in_scope(|| Span::phase("necrassrs.parse"));
-    let ast = operation_span
-        .in_scope(|| request_phase(&parse, || parse_request(request, options.token_limit)))?;
+    let ast = operation_span.in_scope(|| {
+        request_phase(&parse, || {
+            parse_request(request, options.token_limit, options.request_error_limit)
+        })
+    })?;
 
     let validate = operation_span.in_scope(|| Span::phase("necrassrs.validate"));
     let operation = operation_span.in_scope(|| {
         request_phase(&validate, || {
-            validate_request(schema, request, ast, options.validation_work_multiplier)
+            validate_request(
+                schema,
+                request,
+                ast,
+                ValidationOptions {
+                    work_multiplier: options.validation_work_multiplier,
+                    diagnostic_limit: options.request_error_limit,
+                },
+            )
         })
     })?;
     operation_span.identify_operation(
@@ -4712,7 +4735,7 @@ mod tests {
             let body = to_value(response).unwrap();
             let errors = body["errors"].as_array().unwrap();
             assert!(
-                errors.len() <= super::ExecutionOptions::default().token_limit + 1,
+                errors.len() <= super::ExecutionOptions::default().request_error_limit,
                 "{unit:?}: {} errors",
                 errors.len()
             );
@@ -4758,5 +4781,43 @@ mod tests {
             to_value(accepted).unwrap(),
             json!({ "data": { "immediate": 0 } })
         );
+    }
+
+    #[tokio::test]
+    async fn request_error_limit_bounds_validation_errors() {
+        let schema = Schema::parse_and_validate(
+            "type Query { me: User } type User { friend: User name: String }",
+            "schema.graphql",
+        )
+        .unwrap();
+        let request = Request::new(format!(
+            "{{ me {{ friend {{ {} }} }} }}",
+            "x ".repeat(5_000)
+        ));
+        let dispatcher = ValueDispatcher(json!(null));
+
+        for (options, expected) in [
+            (super::ExecutionOptions::default(), 100),
+            (
+                super::ExecutionOptions {
+                    request_error_limit: 5,
+                    ..Default::default()
+                },
+                5,
+            ),
+        ] {
+            let response =
+                super::execute_with_options(&schema, &request, &dispatcher, &(), options).await;
+            assert!(!response.is_syntax_error());
+
+            let body = to_value(response).unwrap();
+            assert!(body.get("data").is_none());
+            let errors = body["errors"].as_array().unwrap();
+            assert_eq!(errors.len(), expected);
+            assert_eq!(
+                errors.last().unwrap()["message"],
+                "too many errors; additional errors were omitted"
+            );
+        }
     }
 }

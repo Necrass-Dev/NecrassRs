@@ -41,6 +41,7 @@ use std::sync::OnceLock;
 pub struct Parser {
     recursion_limit: Option<usize>,
     token_limit: Option<usize>,
+    diagnostic_limit: Option<usize>,
     recursion_reached: usize,
     tokens_reached: usize,
 }
@@ -122,6 +123,19 @@ impl Parser {
         self
     }
 
+    /// Configure the maximum number of diagnostics reported for a parsed document.
+    ///
+    /// The limit covers syntax errors and, for executable documents, the errors
+    /// found while building the document from the syntax tree. Excess
+    /// diagnostics are discarded and the last reported diagnostic says that
+    /// further errors were omitted; a diagnostic for an exceeded parser limit is
+    /// kept in place of other diagnostics. Zero behaves like one.
+    /// By default, there is no limit.
+    pub fn diagnostic_limit(mut self, value: usize) -> Self {
+        self.diagnostic_limit = Some(value);
+        self
+    }
+
     /// Parse the given source text into an AST document.
     ///
     /// `path` is the filesystem path (or arbitrary string) used in diagnostics
@@ -172,6 +186,9 @@ impl Parser {
         let tree = parse(parser);
         self.recursion_reached = tree.recursion_limit().high;
         self.tokens_reached = tree.token_limit().high;
+        if let Some(limit) = self.diagnostic_limit {
+            errors.limit_to(limit);
+        }
         let source_file = Arc::new(SourceFile {
             path,
             source_text,
