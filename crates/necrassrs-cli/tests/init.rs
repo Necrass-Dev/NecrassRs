@@ -88,6 +88,7 @@ fn init_creates_project_at_explicit_path_and_name() {
         "argument_work_limit:",
         "field_limit:",
         "list_item_limit:",
+        "variable_depth_limit:",
     ] {
         assert!(options.contains(option), "missing {option}");
     }

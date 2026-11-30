@@ -36,11 +36,20 @@ pub(crate) fn coerce_variable_values(
     schema: &Valid<Schema>,
     operation: &Operation,
     values: &JsonMap,
+    depth_limit: usize,
 ) -> Result<Valid<JsonMap>, InputCoercionError> {
     let mut coerced_values = JsonMap::new();
     for variable_def in &operation.variables {
         let name = variable_def.name.as_str();
         if let Some((key, value)) = values.get_key_value(name) {
+            if exceeds_depth(value, depth_limit) {
+                return Err(InputCoercionError::ValueError {
+                    message: format!(
+                        "value of variable {name} is nested more than {depth_limit} levels deep"
+                    ),
+                    location: variable_def.location(),
+                });
+            }
             let value = coerce_variable_value(
                 schema,
                 &format_args!("variable {name}"),
@@ -78,6 +87,25 @@ pub(crate) fn coerce_variable_values(
         }
     }
     Ok(Valid(coerced_values))
+}
+
+/// Returns whether `value` nests more than `limit` arrays and objects.
+///
+/// Each array or object counts one level; scalars and null count none. The walk uses an
+/// explicit stack so that checking a deep value cannot itself exhaust the call stack.
+fn exceeds_depth(value: &JsonValue, limit: usize) -> bool {
+    let mut pending = vec![(value, 1_usize)];
+    while let Some((value, depth)) = pending.pop() {
+        match value {
+            JsonValue::Array(_) | JsonValue::Object(_) if depth > limit => return true,
+            JsonValue::Array(items) => pending.extend(items.iter().map(|item| (item, depth + 1))),
+            JsonValue::Object(object) => {
+                pending.extend(object.values().map(|field| (field, depth + 1)))
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn coerce_variable_value(
@@ -611,6 +639,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
+            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         )
         .unwrap();
     }
@@ -625,6 +654,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
+            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         )
         .unwrap();
     }
@@ -639,6 +669,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
+            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         )
         .unwrap_err();
     }
@@ -653,6 +684,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
+            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         )
         .unwrap_err();
     }
@@ -667,6 +699,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
+            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         )
         .unwrap_err();
     }
@@ -681,7 +714,67 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
+            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         )
         .unwrap_err();
+    }
+
+    fn recursive_input() -> (Valid<Schema>, Valid<ExecutableDocument>) {
+        let schema = Schema::parse_and_validate(
+            r#"
+                scalar JSON
+                input Node { next: Node payload: JSON }
+                type Query { visit(node: Node): Int }
+            "#,
+            "sdl",
+        )
+        .unwrap();
+        let doc = ExecutableDocument::parse_and_validate(
+            &schema,
+            "query ($node: Node) { visit(node: $node) }",
+            "op.graphql",
+        )
+        .unwrap();
+        (schema, doc)
+    }
+
+    /// `{"next": {"next": ... null}}` with `levels` objects.
+    fn chain(levels: usize) -> JsonMap {
+        let mut value = JsonValue::Null;
+        for _ in 0..levels {
+            value = serde_json_bytes::json!({ "next": value });
+        }
+        serde_json_bytes::json!({ "node": value })
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn variable_depth_limit_admits_the_limit_and_rejects_one_more() {
+        let (schema, doc) = recursive_input();
+        let operation = doc.operations.anonymous.as_ref().unwrap();
+
+        coerce_variable_values(&schema, operation, &chain(4), 4).unwrap();
+        let error = coerce_variable_values(&schema, operation, &chain(5), 4).unwrap_err();
+        let InputCoercionError::ValueError { message, location } = error else {
+            panic!("expected a value error, got {error:?}");
+        };
+        assert_eq!(
+            message,
+            "value of variable node is nested more than 4 levels deep"
+        );
+        assert!(location.is_some());
+    }
+
+    #[test]
+    fn variable_depth_limit_counts_custom_scalar_values() {
+        let (schema, doc) = recursive_input();
+        let operation = doc.operations.anonymous.as_ref().unwrap();
+        let variables = serde_json_bytes::json!({ "node": { "payload": [[[1]]] } });
+        let variables = variables.as_object().unwrap();
+
+        coerce_variable_values(&schema, operation, variables, 4).unwrap();
+        coerce_variable_values(&schema, operation, variables, 3).unwrap_err();
     }
 }

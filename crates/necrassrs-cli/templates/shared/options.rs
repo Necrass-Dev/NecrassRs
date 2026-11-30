@@ -26,5 +26,7 @@ pub(crate) fn execution_options() -> ExecutionOptions {
         field_limit: 50_000,
         // List items completed for one response.
         list_item_limit: 50_000,
+        // Arrays and objects nested in one variable value.
+        variable_depth_limit: 128,
     }
 }
