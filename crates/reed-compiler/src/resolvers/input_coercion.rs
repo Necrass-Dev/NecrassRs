@@ -213,16 +213,23 @@ fn coerce_variable_value(
                         location: None,
                     });
                 }
-                let mut object = object.clone();
+                // Coerce each supplied value once into a new object. Placeholders keep the
+                // supplied key order; copying the whole object here would copy every
+                // descendant again at each level of a recursive input type.
+                let mut coerced: JsonMap = object
+                    .keys()
+                    .map(|key| (key.clone(), JsonValue::Null))
+                    .collect();
                 for (field_name, field_def) in &ty_def.fields {
-                    if let Some(field_value) = object.get_mut(field_name.as_str()) {
-                        *field_value = coerce_variable_value(
+                    if let Some(field_value) = object.get(field_name.as_str()) {
+                        let value = coerce_variable_value(
                             schema,
                             &format_args!("input field {ty_name}.{field_name}"),
                             &field_def.ty,
                             field_value,
                             is_default,
-                        )?
+                        )?;
+                        coerced.insert(field_name.as_str(), value);
                     } else if let Some(default) = &field_def.default_value {
                         let default = graphql_value_to_json(
                             schema,
@@ -237,7 +244,7 @@ fn coerce_variable_value(
                             &default,
                             true,
                         )?;
-                        object.insert(field_name.as_str(), default);
+                        coerced.insert(field_name.as_str(), default);
                     } else if field_def.ty.is_non_null() {
                         return Err(InputCoercionError::ValueError {
                             message: format!("Missing value for non-null input object field {ty_name}.{field_name}"),
@@ -247,7 +254,7 @@ fn coerce_variable_value(
                         // Field not required
                     }
                 }
-                if is_one_of && object.values().any(JsonValue::is_null) {
+                if is_one_of && coerced.values().any(JsonValue::is_null) {
                     return Err(InputCoercionError::ValueError {
                         message: format!(
                             "OneOf input object {ty_name} for {description} must have a non-null coerced field"
@@ -255,7 +262,7 @@ fn coerce_variable_value(
                         location: None,
                     });
                 }
-                return Ok(object.into());
+                return Ok(coerced.into());
             }
         }
     }
