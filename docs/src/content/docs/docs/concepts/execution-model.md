@@ -114,6 +114,7 @@ setup. Return `ResolverError` for every failure that should reach the client.
 | `trace_scalars`                  | `false`   | Adds tracing spans for scalar and enum fields; see [Tracing Spans](/docs/tracing-spans/#field-spans)                                                                                                                                                    |
 | `validation_work_multiplier`     | `8`       | Rejects documents whose validation work exceeds this multiple of their size, with a 2,048 minimum, as validation errors; see [GraphQL over HTTP](/docs/graphql-over-http/#limitations-and-deployment-boundaries)                                        |
 | `token_limit`                    | `15000`   | Rejects request documents with more lexical tokens as syntax errors; see [GraphQL over HTTP](/docs/graphql-over-http/#limitations-and-deployment-boundaries)                                                                                            |
+| `request_error_limit`            | `100`     | Returns at most this many errors, the last noting that more were omitted, for documents that fail parsing or validation; see [GraphQL over HTTP](/docs/graphql-over-http/#limitations-and-deployment-boundaries)                                        |
 
 Construct options with `..Default::default()` so that new fields keep their
 defaults, or list every field, as the `necrass init` starter's `src/options.rs`
