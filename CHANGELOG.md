@@ -19,8 +19,24 @@ To be released.
     the default rejects no HTTP request. Existing exhaustive
     `ExecutionOptions` struct literals must add the field or use
     `..Default::default()`. [GHSA-cqjm-xhf9-q2m4]
+ -  Fixed a small invalid request producing an error response many times its
+    size. Each undefined field in a document added its own error, so a
+    request of about 15 kilobytes repeating one unknown field returned about
+    7,500 errors, and nesting the repetition deep in a recursive type made
+    validating one such request use close to 100 megabytes of memory. The new
+    `ExecutionOptions::request_error_limit`, with a default of 100, bounds the
+    errors collected and returned for a document that fails parsing or
+    validation; once it is reached, further errors are discarded and the last
+    error is `too many errors; additional errors were omitted`. An error for
+    an exceeded token, recursion, or validation-work limit is kept in place of
+    other errors. Status codes are unchanged. Clients that relied on receiving
+    every error of a document with more than 100 now receive only 99 of them
+    until the application raises the limit. Existing exhaustive
+    `ExecutionOptions` struct literals must add this field or use
+    `..Default::default()`. [GHSA-2q5f-w9jv-ghvg]
 
 [GHSA-cqjm-xhf9-q2m4]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-cqjm-xhf9-q2m4
+[GHSA-2q5f-w9jv-ghvg]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-2q5f-w9jv-ghvg
 
 ### necrassrs-cli
 
@@ -28,9 +44,26 @@ To be released.
     `ExecutionOptions::variable_depth_limit`. Projects created by an earlier
     version must add `variable_depth_limit: 128` to their `src/options.rs`
     when upgrading. [GHSA-cqjm-xhf9-q2m4]
+ -  The starter's `src/options.rs` now sets
+    `ExecutionOptions::request_error_limit` to its default of 100.
+    Starters created by earlier versions fail to compile against this
+    release until the field is added. [GHSA-2q5f-w9jv-ghvg]
 
 ### reed-compiler
 
+ -  Added `ValidationOptions::diagnostic_limit` and
+    `Parser::diagnostic_limit`, which bound the diagnostics reported for one
+    document. Excess diagnostics are discarded as they are found and the last
+    reported diagnostic says that further errors were omitted; diagnostics
+    for exceeded parser or validation limits are kept in place of other
+    diagnostics. Validation with `ValidationOptions`, including
+    `ExecutableDocument::parse_and_validate` and `validate`, now applies
+    `validation::DEFAULT_DIAGNOSTIC_LIMIT`, 100 diagnostics, by default;
+    previously every diagnostic was kept, so a document repeating an unknown
+    field produced one diagnostic per repetition. `Parser` applies no limit
+    unless one is set. Existing exhaustive `ValidationOptions` struct
+    literals must add this field or use `..Default::default()`.
+    [GHSA-2q5f-w9jv-ghvg]
  -  Fixed `request::coerce_variable_values` overflowing the stack on a deeply
     nested variable. It now rejects a variable value that nests more than
     `request::DEFAULT_VARIABLE_DEPTH_LIMIT`, 128, arrays and objects with a
