@@ -51,6 +51,10 @@ name = "main"
 [[test]]
 name = "public_api"
 
+# A counting global allocator measures coercion work for this whole executable.
+[[test]]
+name = "input_object_coercion"
+
 # FileId is process-global, so these fixture tests run in their own executable.
 [[test]]
 name = "snapshot_tests"
