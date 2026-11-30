@@ -22,13 +22,42 @@ use crate::Schema;
 ///
 /// Returns a [request error](https://spec.graphql.org/draft/#sec-Errors.Request-Errors)
 /// if a value as an incompatible type, or if a required variable is not provided.
+///
+/// Provided values may nest at most [`DEFAULT_VARIABLE_DEPTH_LIMIT`] arrays and objects;
+/// see [`coerce_variable_values_with_depth_limit`].
 pub fn coerce_variable_values(
     schema: &Valid<Schema>,
     operation: &Operation,
     values: &JsonMap,
 ) -> Result<Valid<JsonMap>, RequestError> {
+    coerce_variable_values_with_depth_limit(schema, operation, values, DEFAULT_VARIABLE_DEPTH_LIMIT)
+}
+
+/// Default for the nesting depth of a provided variable value.
+///
+/// Matches the default recursion limit of `serde_json`, so a value parsed from a JSON
+/// request body with that limit is never rejected.
+pub const DEFAULT_VARIABLE_DEPTH_LIMIT: usize = 128;
+
+/// Like [`coerce_variable_values`], with a limit on how deeply each provided variable
+/// value may nest.
+///
+/// Each array or object in a value counts one level, including those inside custom
+/// scalar values; scalars and null count none. A value deeper than `depth_limit` is a
+/// request error, checked before the value is coerced. Zero admits only scalar and null
+/// values. Default values from the operation are not counted: the parser already bounds
+/// their nesting.
+pub fn coerce_variable_values_with_depth_limit(
+    schema: &Valid<Schema>,
+    operation: &Operation,
+    values: &JsonMap,
+    depth_limit: usize,
+) -> Result<Valid<JsonMap>, RequestError> {
     Ok(crate::resolvers::input_coercion::coerce_variable_values(
-        schema, operation, values,
+        schema,
+        operation,
+        values,
+        depth_limit,
     )?)
 }
 

@@ -6,8 +6,38 @@ Version 0.4.9
 
 To be released.
 
+### necrassrs
+
+ -  Fixed a deeply nested variable overflowing the stack and aborting the
+    process. Variable coercion had no depth bound, so an application passing
+    a variable nested tens of thousands of levels with
+    `Request::with_variables` crashed. The new
+    `ExecutionOptions::variable_depth_limit` bounds how many arrays and
+    objects a variable value may nest, including inside custom scalar values,
+    with a default of 128; a deeper value fails as a request error before any
+    resolver runs. The maintained adapters cannot parse a deeper variable, so
+    the default rejects no HTTP request. Existing exhaustive
+    `ExecutionOptions` struct literals must add the field or use
+    `..Default::default()`. [GHSA-cqjm-xhf9-q2m4]
+
+[GHSA-cqjm-xhf9-q2m4]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-cqjm-xhf9-q2m4
+
+### necrassrs-cli
+
+ -  The starter's `src/options.rs` now lists
+    `ExecutionOptions::variable_depth_limit`. Projects created by an earlier
+    version must add `variable_depth_limit: 128` to their `src/options.rs`
+    when upgrading. [GHSA-cqjm-xhf9-q2m4]
+
 ### reed-compiler
 
+ -  Fixed `request::coerce_variable_values` overflowing the stack on a deeply
+    nested variable. It now rejects a variable value that nests more than
+    `request::DEFAULT_VARIABLE_DEPTH_LIMIT`, 128, arrays and objects with a
+    request error before coercion. The new
+    `request::coerce_variable_values_with_depth_limit` takes another limit.
+    `Execution` with raw variable values applies the default limit as well.
+    [GHSA-cqjm-xhf9-q2m4]
  -  Fixed variable coercion copying an input object's whole subtree again at
     every level of a recursive input type. A variable that nested a large list
     about 120 input objects deep could make a 2 MB request use more than 8 GB

@@ -119,7 +119,8 @@ pub trait Dispatcher<C> {
 /// [`Default`] enables introspection, disables scalar tracing, sets the
 /// validation-work multiplier to 8, the token limit to 15,000, the argument
 /// work limit to 4,000,000, the field and list item limits to 50,000 each, and
-/// the introspection node limit to 100,000. The multiplier is applied to the number of
+/// the introspection node limit to 100,000, and the variable depth limit to 128. The
+/// multiplier is applied to the number of
 /// selection, directive, argument, and nested-value nodes physically present in
 /// the document; the minimum allowed work is 2,048. Request input cannot change
 /// these settings.
@@ -195,6 +196,19 @@ pub struct ExecutionOptions {
     /// with a request error. This is controlled by the application, not by
     /// GraphQL request input.
     pub introspection_node_limit: usize,
+    /// Maximum nesting depth of each provided variable value.
+    ///
+    /// Defaults to 128, matching the default recursion limit of `serde_json`,
+    /// so variables parsed from a JSON request body by the maintained adapters
+    /// are never rejected. Each array or object in a value counts one level,
+    /// including those inside custom scalar values; scalars and null count none.
+    /// A deeper value is rejected as a request error before it is coerced or
+    /// any resolver runs. Zero admits only scalar and null variable values.
+    /// Raising the limit lets applications that build variables in memory pass
+    /// deeper values, which costs call stack during coercion and argument
+    /// conversion. This is controlled by the application, not by GraphQL
+    /// request input.
+    pub variable_depth_limit: usize,
 }
 
 impl Default for ExecutionOptions {
@@ -210,6 +224,7 @@ impl Default for ExecutionOptions {
             field_limit: DEFAULT_FIELD_LIMIT,
             list_item_limit: DEFAULT_LIST_ITEM_LIMIT,
             introspection_node_limit: reed_compiler::resolvers::DEFAULT_RESPONSE_NODE_LIMIT,
+            variable_depth_limit: reed_compiler::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         }
     }
 }
@@ -457,7 +472,8 @@ where
     let coerce = operation_span.in_scope(|| Span::phase("necrassrs.coerce_variables"));
     operation_span.in_scope(|| {
         request_phase(&coerce, || {
-            let mut prepared = coerce_request_variables(schema, request, operation)?;
+            let mut prepared =
+                coerce_request_variables(schema, request, operation, options.variable_depth_limit)?;
             validate_custom_scalar_variables::<C, D>(schema, &mut prepared, dispatcher)
                 .map_err(|error| RequestError::from(vec![*error]))?;
             prepared.argument_work =

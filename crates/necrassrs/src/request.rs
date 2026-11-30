@@ -2,7 +2,7 @@ use reed_compiler::{
     ExecutableDocument, Node,
     ast::{Definition, Document, OperationType},
     executable::Operation,
-    request::coerce_variable_values,
+    request::coerce_variable_values_with_depth_limit,
     response::{GraphQLError, JsonMap},
     validation::{Valid, ValidationOptions},
 };
@@ -124,7 +124,12 @@ pub(crate) fn prepare_request(
         ast,
         ValidationOptions::default().work_multiplier,
     )?;
-    let mut prepared = coerce_request_variables(schema, request, operation)?;
+    let mut prepared = coerce_request_variables(
+        schema,
+        request,
+        operation,
+        crate::ExecutionOptions::default().variable_depth_limit,
+    )?;
     crate::execution::prepare_variable_literals(schema, &mut prepared, |_, _, _, _| Ok(()))
         .map_err(|error| RequestError::from(vec![*error]))?;
     Ok(prepared)
@@ -184,9 +189,15 @@ pub(crate) fn coerce_request_variables(
     schema: &Valid<reed_compiler::Schema>,
     request: &Request,
     prepared: PreparedOperation,
+    variable_depth_limit: usize,
 ) -> Result<PreparedRequest, RequestError> {
-    let variables = coerce_variable_values(schema, &prepared.operation, &request.variables)
-        .map_err(|error| vec![error.to_graphql_error(&prepared.document.sources)])?;
+    let variables = coerce_variable_values_with_depth_limit(
+        schema,
+        &prepared.operation,
+        &request.variables,
+        variable_depth_limit,
+    )
+    .map_err(|error| vec![error.to_graphql_error(&prepared.document.sources)])?;
 
     Ok(PreparedRequest {
         document: prepared.document,

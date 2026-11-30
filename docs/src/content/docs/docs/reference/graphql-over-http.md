@@ -215,6 +215,19 @@ request error: the maintained adapters return 422 with `errors` and no `data`.
 Applications can set `introspection_node_limit` with `ExecutionOptions`; requests
 cannot change it.
 
+Each variable value may nest at most 128 arrays and objects by default,
+matching the default recursion limit of `serde_json`, so the maintained adapters
+never parse a variable that exceeds it. Every array or object counts one level,
+including those inside custom scalar values. A deeper value is rejected before
+it is coerced or any resolver runs, with a
+`value of variable … is nested more than 128 levels deep` error. This is a
+GraphQL request error: the maintained adapters return 422 with `errors` and no
+`data`. The limit matters to applications that build variables in memory or
+parse request bodies with a different JSON parser. Coercing and converting a
+value uses call stack in proportion to its depth, so applications that raise
+`variable_depth_limit` with `ExecutionOptions` should also confirm the stack
+size of the threads that execute requests; requests cannot change the limit.
+
 The runtime implements subscription execution and cancellation, but the adapters
 do not provide SSE framing or the `graphql-transport-ws` protocol. These remain
 separate work in [#32](https://github.com/Necrass-Dev/NecrassRs/issues/32) and
