@@ -164,11 +164,22 @@ cannot change it.
 
 Before validation, the request parser stops after 15,000 lexical tokens by
 default, matching Apollo Router's `parser_max_tokens`. Whitespace, commas,
-comments, and lexical errors count as tokens, which also bounds the number of
-syntax errors a malformed document can produce. A document that exceeds the
+comments, and lexical errors count as tokens. A document that exceeds the
 limit is a syntax error: the maintained adapters return 400 with `errors` and no
 `data`. Applications can set `token_limit` with `ExecutionOptions`; requests
 cannot change it.
+
+A document that fails parsing or validation returns at most 100 errors by
+default. Each undefined field, unknown argument, or syntax error otherwise adds
+its own error, so a short document repeating one invalid selection could produce
+a response many times its size. Once the limit is reached, further errors are
+discarded as they are found and the last returned error is
+`too many errors; additional errors were omitted`. An error for an exceeded
+token, recursion, or validation-work limit is kept in place of other errors, so
+the reason for such a rejection is always reported. The status code does not
+change: the maintained adapters return 400 for syntax errors and 422 for
+validation errors, with `errors` and no `data`. Applications can set
+`request_error_limit` with `ExecutionOptions`; requests cannot change it.
 
 During execution, each response may pass at most 4,000,000 units of argument
 work to resolvers by default. Every resolver call adds the size of its coerced

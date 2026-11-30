@@ -50,6 +50,7 @@ impl Document {
         options: ValidationOptions,
     ) -> Result<(), DiagnosticList> {
         let mut errors = DiagnosticList::new(self.sources.clone());
+        errors.limit_to(options.diagnostic_limit);
         let type_system_definitions_are_errors = true;
         let executable = crate::executable::from_ast::document_from_ast(
             None,
@@ -113,6 +114,7 @@ impl Document {
         options: ValidationOptions,
     ) -> Result<Valid<ExecutableDocument>, WithErrors<ExecutableDocument>> {
         let mut errors = DiagnosticList::new(self.sources.clone());
+        errors.limit_to(options.diagnostic_limit);
         let document = self.to_executable_inner(schema, &mut errors);
         crate::executable::validation::validate_executable_document_with_options(
             &mut errors,

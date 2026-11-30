@@ -46,9 +46,10 @@ use std::sync::OnceLock;
 
 /// Server-controlled limits for executable-document validation.
 ///
-/// [`Default`] sets [`work_multiplier`](Self::work_multiplier) to 8. The
-/// effective work limit is the larger of 2,048 or the weighted physical node
-/// count multiplied by that value.
+/// [`Default`] sets [`work_multiplier`](Self::work_multiplier) to 8 and
+/// [`diagnostic_limit`](Self::diagnostic_limit) to
+/// [`DEFAULT_DIAGNOSTIC_LIMIT`]. The effective work limit is the larger of
+/// 2,048 or the weighted physical node count multiplied by the multiplier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ValidationOptions {
     /// Maximum expanded validation work relative to physical document work.
@@ -56,11 +57,25 @@ pub struct ValidationOptions {
     /// The effective limit is `max(2048, physical_work * work_multiplier)`.
     /// A value of zero applies only the 2,048-work minimum.
     pub work_multiplier: usize,
+    /// Maximum number of diagnostics reported for one document.
+    ///
+    /// When a document produces more, the excess diagnostics are discarded as
+    /// they are found and the last reported diagnostic says that further
+    /// errors were omitted, so the list never grows beyond this value.
+    /// Diagnostics for exceeded parser or validation limits are kept in place
+    /// of other diagnostics. A value of zero behaves like one.
+    pub diagnostic_limit: usize,
 }
+
+/// Default for [`ValidationOptions::diagnostic_limit`].
+pub const DEFAULT_DIAGNOSTIC_LIMIT: usize = 100;
 
 impl Default for ValidationOptions {
     fn default() -> Self {
-        Self { work_multiplier: 8 }
+        Self {
+            work_multiplier: 8,
+            diagnostic_limit: DEFAULT_DIAGNOSTIC_LIMIT,
+        }
     }
 }
 
@@ -271,6 +286,10 @@ pub(crate) struct SuspectedValidationBug {
 pub struct DiagnosticList {
     pub(crate) sources: SourceMap,
     diagnostics_data: Vec<DiagnosticData>,
+    /// Maximum length of `diagnostics_data`; `usize::MAX` when unlimited.
+    limit: usize,
+    /// Whether diagnostics were discarded and the omission notice is recorded.
+    omitted: bool,
 }
 
 // TODO(@goto-bus-stop) Can/should this be non-pub?
@@ -298,6 +317,25 @@ pub(crate) enum Details {
     RecursionLimitError,
     #[error("executable document requires too much validation work")]
     ValidationWorkLimitExceeded,
+    #[error("too many errors; additional errors were omitted")]
+    DiagnosticLimitExceeded,
+}
+
+impl Details {
+    /// Whether this diagnostic reports an exceeded parser or validation limit.
+    fn is_limit(&self) -> bool {
+        matches!(
+            self,
+            Details::ParserLimit { .. }
+                | Details::RecursionLimitError
+                | Details::ValidationWorkLimitExceeded
+        )
+    }
+
+    /// Whether this diagnostic is the notice that further diagnostics were omitted.
+    fn is_omission(&self) -> bool {
+        matches!(self, Details::DiagnosticLimitExceeded)
+    }
 }
 
 impl DiagnosticData {
@@ -405,6 +443,7 @@ impl DiagnosticData {
             }),
             Details::RecursionLimitError => Some("RecursionLimitError"),
             Details::ValidationWorkLimitExceeded => Some("ValidationWorkLimitExceeded"),
+            Details::DiagnosticLimitExceeded => Some("DiagnosticLimitExceeded"),
             _ => None,
         }
     }
@@ -1090,7 +1129,9 @@ impl ToCliReport for DiagnosticData {
                     report.with_help("Both fields may be present on the schema type, so it's not clear which one should be used to fill the response");
                 }
             },
-            Details::RecursionLimitError | Details::ValidationWorkLimitExceeded => {}
+            Details::RecursionLimitError
+            | Details::ValidationWorkLimitExceeded
+            | Details::DiagnosticLimitExceeded => {}
         }
     }
 }
@@ -1118,6 +1159,8 @@ impl DiagnosticList {
         Self {
             sources,
             diagnostics_data: Vec::new(),
+            limit: usize::MAX,
+            omitted: false,
         }
     }
 
@@ -1138,10 +1181,79 @@ impl DiagnosticList {
     }
 
     pub(crate) fn push(&mut self, location: Option<SourceSpan>, details: impl Into<Details>) {
-        self.diagnostics_data.push(DiagnosticData {
+        self.push_data(DiagnosticData {
             location,
             details: details.into(),
         })
+    }
+
+    /// Lowers the maximum number of diagnostics this list holds.
+    ///
+    /// Zero behaves like one, so a list that received a diagnostic never
+    /// becomes empty. A limit lower than the current length discards the
+    /// excess immediately.
+    pub(crate) fn limit_to(&mut self, limit: usize) {
+        self.limit = self.limit.min(limit.max(1));
+        if self.diagnostics_data.len() > self.limit {
+            let excess = std::mem::take(&mut self.diagnostics_data);
+            self.omitted = false;
+            for data in excess {
+                self.push_data(data);
+            }
+        }
+    }
+
+    fn push_data(&mut self, data: DiagnosticData) {
+        if matches!(data.details, Details::DiagnosticLimitExceeded) {
+            // Only this list records its own omission notice.
+            self.record_omission();
+            return;
+        }
+        if self.diagnostics_data.len() < self.limit && !self.omitted {
+            self.diagnostics_data.push(data);
+            return;
+        }
+        self.record_omission();
+        // A limit diagnostic explains why the document was rejected, so it
+        // replaces the most recent ordinary diagnostic, or the omission
+        // notice when no ordinary diagnostic is left, instead of being lost.
+        if data.details.is_limit() {
+            if let Some(index) = self
+                .diagnostics_data
+                .iter()
+                .rposition(|kept| !kept.details.is_limit() && !kept.details.is_omission())
+                .or_else(|| {
+                    self.diagnostics_data
+                        .iter()
+                        .rposition(|kept| kept.details.is_omission())
+                })
+            {
+                self.diagnostics_data[index] = data;
+            }
+        }
+    }
+
+    /// Replaces the most recent ordinary diagnostic with the omission notice.
+    fn record_omission(&mut self) {
+        if self.omitted {
+            return;
+        }
+        self.omitted = true;
+        let notice = DiagnosticData {
+            location: None,
+            details: Details::DiagnosticLimitExceeded,
+        };
+        if self.diagnostics_data.len() < self.limit {
+            self.diagnostics_data.push(notice);
+        } else if let Some(index) = self
+            .diagnostics_data
+            .iter()
+            .rposition(|kept| !kept.details.is_limit())
+        {
+            self.diagnostics_data[index] = notice;
+        }
+        // Otherwise every kept diagnostic reports an exceeded limit, which
+        // already explains the rejection, so the notice is left out.
     }
 
     /// Concatenate an `other` list of diagnostics into `self`, and sort them together.
@@ -1152,13 +1264,23 @@ impl DiagnosticList {
                 sources.entry(k).or_insert_with(|| v.clone());
             }
         }
-        self.diagnostics_data.extend(other.diagnostics_data);
+        for data in other.diagnostics_data {
+            self.push_data(data);
+        }
+        if other.omitted {
+            self.record_omission();
+        }
         self.sort()
     }
 
     fn sort(&mut self) {
-        self.diagnostics_data
-            .sort_by_key(|err| err.location.map(|loc| (loc.file_id(), loc.offset())));
+        // The omission notice stays last.
+        self.diagnostics_data.sort_by_key(|err| {
+            (
+                err.details.is_omission(),
+                err.location.map(|loc| (loc.file_id(), loc.offset())),
+            )
+        });
     }
 
     pub(crate) fn into_result(mut self) -> Result<(), Self> {
@@ -1529,5 +1651,102 @@ mod validation_work_regression {
             .errors;
         assert!(errors.to_string().contains("too much validation work"));
         assert!(errors.len() <= 129, "{} diagnostics", errors.len());
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_limit_regression {
+    use super::ValidationOptions;
+    use super::DEFAULT_DIAGNOSTIC_LIMIT;
+    use crate::parser::Parser;
+    use crate::{ExecutableDocument, Schema};
+
+    const OMITTED: &str = "too many errors; additional errors were omitted";
+
+    fn schema() -> crate::validation::Valid<Schema> {
+        Schema::parse_and_validate(
+            "type Query { me: User } type User { friend: User name: String }",
+            "schema.graphql",
+        )
+        .unwrap()
+    }
+
+    fn undefined_fields(count: usize) -> String {
+        format!("{{ me {{ friend {{ {} }} }} }}", "x ".repeat(count))
+    }
+
+    fn messages(errors: &super::DiagnosticList) -> Vec<String> {
+        errors.iter().map(|error| error.error.to_string()).collect()
+    }
+
+    #[test]
+    fn default_limit_bounds_undefined_field_diagnostics() {
+        let errors =
+            ExecutableDocument::parse_and_validate(&schema(), undefined_fields(5_000), "q.graphql")
+                .unwrap_err()
+                .errors;
+        let messages = messages(&errors);
+        assert_eq!(messages.len(), DEFAULT_DIAGNOSTIC_LIMIT);
+        assert_eq!(messages.last().unwrap(), OMITTED);
+        assert!(messages[..DEFAULT_DIAGNOSTIC_LIMIT - 1]
+            .iter()
+            .all(|message| message.contains("does not have a field `x`")));
+    }
+
+    #[test]
+    fn document_at_the_limit_reports_every_diagnostic() {
+        let errors = ExecutableDocument::parse_and_validate(
+            &schema(),
+            undefined_fields(DEFAULT_DIAGNOSTIC_LIMIT),
+            "q.graphql",
+        )
+        .unwrap_err()
+        .errors;
+        let messages = messages(&errors);
+        assert_eq!(messages.len(), DEFAULT_DIAGNOSTIC_LIMIT);
+        assert!(!messages.iter().any(|message| message == OMITTED));
+    }
+
+    #[test]
+    fn configured_limit_applies_to_built_and_validated_documents() {
+        let ast = Parser::new()
+            .parse_ast(undefined_fields(50), "q.graphql")
+            .unwrap();
+        for (limit, expected) in [(3, 3), (1, 1), (0, 1)] {
+            let options = ValidationOptions {
+                diagnostic_limit: limit,
+                ..ValidationOptions::default()
+            };
+            let errors = ast
+                .to_executable_validate_with_options(&schema(), options)
+                .unwrap_err()
+                .errors;
+            let messages = messages(&errors);
+            assert_eq!(messages.len(), expected, "limit {limit}");
+            assert_eq!(messages.last().unwrap(), OMITTED, "limit {limit}");
+        }
+    }
+
+    #[test]
+    fn parser_limit_keeps_the_token_limit_diagnostic() {
+        let parse = |limit| {
+            let errors = Parser::new()
+                .token_limit(1_000)
+                .diagnostic_limit(limit)
+                .parse_ast("?".repeat(10_000), "q.graphql")
+                .unwrap_err()
+                .errors;
+            messages(&errors)
+        };
+        let messages = parse(5);
+        assert_eq!(messages.len(), 5);
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("token limit reached")));
+        assert_eq!(messages.last().unwrap(), OMITTED);
+
+        let messages = parse(1);
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("token limit reached"), "{messages:?}");
     }
 }

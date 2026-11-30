@@ -39,6 +39,7 @@ pub(crate) fn validate_executable_document_with_options(
     document: &ExecutableDocument,
     options: ValidationOptions,
 ) {
+    errors.limit_to(options.diagnostic_limit);
     if validate_with_or_without_schema(errors, Some(schema), document, options) {
         validate_with_schema(errors, schema, document);
     }
@@ -49,6 +50,7 @@ pub(crate) fn validate_standalone_executable_with_options(
     document: &ExecutableDocument,
     options: ValidationOptions,
 ) {
+    errors.limit_to(options.diagnostic_limit);
     validate_with_or_without_schema(errors, None, document, options);
 }
 

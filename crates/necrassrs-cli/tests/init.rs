@@ -83,6 +83,7 @@ fn init_creates_project_at_explicit_path_and_name() {
         "trace_scalars:",
         "validation_work_multiplier:",
         "token_limit:",
+        "request_error_limit:",
         "introspection_list_depth_limit:",
         "introspection_node_limit:",
         "argument_work_limit:",
