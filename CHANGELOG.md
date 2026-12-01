@@ -1,6 +1,43 @@
 Changelog
 =========
 
+Version 0.4.10
+--------------
+
+To be released.
+
+### necrassrs
+
+ -  Fixed a resolver receiving an argument value of the wrong shape. A
+    variable used inside an input object field or a list item was checked
+    only by its named type, so a request such as
+    `query($x: [Int]) { inp(v: {req: $x}) }` against an `Int!` field
+    passed `{"req": [1, 2]}` to the resolver. Such requests now fail as
+    request errors before any resolver runs. A request that used a nullable
+    variable for a non-null input object field without a default value, and
+    previously failed only when the variable was null, is now rejected even
+    when the variable is set. [GHSA-gh8w-x2cx-wjx9]
+
+[GHSA-gh8w-x2cx-wjx9]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-gh8w-x2cx-wjx9
+
+### reed-compiler
+
+ -  Fixed validation accepting a variable whose type does not fit where it is
+    used inside an input object field, a list item, or a directive argument.
+    Only the named type was compared there, so a document passing a `[Int]`
+    variable to an `Int!` input object field, or a nullable variable to a
+    non-null input object field without a default value, was valid and its
+    value reached execution unchanged. These positions now follow the same
+    variable usage rule as arguments, so such documents fail validation; a
+    nullable variable may still be used where the enclosing input object field
+    declares a default value. A variable whose default value is `null` no
+    longer counts as having a default value when it is used in a non-null
+    position. The diagnostic for a disallowed variable now reads "cannot be
+    used where `T` is expected in `name`", naming the enclosing argument or
+    input object field for a list item; its GraphQL.js-compatible JSON message
+    is unchanged. [GHSA-gh8w-x2cx-wjx9]
+
+
 Version 0.4.9
 -------------
 
