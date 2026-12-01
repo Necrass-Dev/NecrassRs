@@ -2,9 +2,43 @@ use crate::ast;
 use crate::coordinate::TypeAttributeCoordinate;
 use crate::schema;
 use crate::validation::diagnostics::DiagnosticData;
+use crate::validation::variable::is_variable_usage_allowed;
 use crate::validation::variable::VariableScope;
 use crate::validation::DiagnosticList;
+use crate::Name;
 use crate::Node;
+
+/// The argument or input object field where a value is located, used to check variable
+/// usages against the "All Variable Usages Are Allowed" rule.
+#[derive(Clone, Copy)]
+struct UsageLocation<'a> {
+    /// Name of the nearest argument or input object field. List items report the name of
+    /// the argument or field that contains the list.
+    name: &'a Name,
+    /// Whether the argument or input object field declares a default value. Always false for
+    /// list items, which cannot declare one.
+    has_default: bool,
+    /// Whether a variable here must be non-null, as for a `@oneOf` input object field.
+    requires_non_null: bool,
+}
+
+impl<'a> UsageLocation<'a> {
+    fn of(definition: &'a ast::InputValueDefinition) -> Self {
+        Self {
+            name: &definition.name,
+            has_default: definition.default_value.is_some(),
+            requires_non_null: false,
+        }
+    }
+
+    fn list_item(self) -> Self {
+        Self {
+            has_default: false,
+            requires_non_null: false,
+            ..self
+        }
+    }
+}
 
 fn unsupported_type(
     diagnostics: &mut DiagnosticList,
@@ -24,22 +58,37 @@ fn unsupported_type(
 pub(crate) fn validate_values(
     diagnostics: &mut DiagnosticList,
     schema: &crate::Schema,
-    ty: &Node<ast::Type>,
+    definition: &Node<ast::InputValueDefinition>,
     argument: &Node<ast::Argument>,
     var_defs: VariableScope<'_>,
 ) {
-    value_of_correct_type(diagnostics, schema, ty, &argument.value, var_defs);
+    validate_input_field_uniqueness(diagnostics, &argument.value);
+    value_type(
+        diagnostics,
+        schema,
+        &definition.ty,
+        &argument.value,
+        var_defs,
+        Some(UsageLocation::of(definition)),
+    );
 }
 
+/// Validates a constant value, such as a default value, which cannot reference variables.
 pub(crate) fn value_of_correct_type(
     diagnostics: &mut DiagnosticList,
     schema: &crate::Schema,
     ty: &Node<ast::Type>,
     arg_value: &Node<ast::Value>,
-    var_defs: VariableScope<'_>,
 ) {
     validate_input_field_uniqueness(diagnostics, arg_value);
-    value_type(diagnostics, schema, ty, arg_value, var_defs);
+    value_type(
+        diagnostics,
+        schema,
+        ty,
+        arg_value,
+        VariableScope::default(),
+        None,
+    );
 }
 
 fn validate_input_field_uniqueness(diagnostics: &mut DiagnosticList, value: &Node<ast::Value>) {
@@ -75,6 +124,8 @@ fn value_type(
     ty: &Node<ast::Type>,
     arg_value: &Node<ast::Value>,
     var_defs: VariableScope<'_>,
+    // `None` in constant contexts, where `var_defs` is empty.
+    location: Option<UsageLocation<'_>>,
 ) {
     let Some(type_definition) = schema.types.get(ty.inner_named_type()) else {
         return;
@@ -177,11 +228,37 @@ fn value_type(
                     schema::ExtendedType::Scalar(_)
                     | schema::ExtendedType::Enum(_)
                     | schema::ExtendedType::InputObject(_) => {
-                        // we don't have the actual variable values here, so just
-                        // compare if two Types are the same
-                        // TODO(@goto-bus-stop) This should use the is_assignable_to check
-                        if var_def.ty.inner_named_type() != ty.inner_named_type() {
-                            unsupported_type(diagnostics, arg_value, ty);
+                        // Variables are only in scope where a location is known.
+                        if let Some(location) = location {
+                            // A `@oneOf` field accepts only a non-null variable, whatever its
+                            // default value.
+                            let (position_type, allowed) = if location.requires_non_null {
+                                let position_type = ty.as_ref().clone().non_null();
+                                let allowed = var_def.ty.is_non_null()
+                                    && is_variable_usage_allowed(var_def, &position_type, false);
+                                (position_type, allowed)
+                            } else {
+                                let position_type = ty.as_ref().clone();
+                                let allowed = is_variable_usage_allowed(
+                                    var_def,
+                                    &position_type,
+                                    location.has_default,
+                                );
+                                (position_type, allowed)
+                            };
+                            if !allowed {
+                                diagnostics.push(
+                                    arg_value.location(),
+                                    DiagnosticData::DisallowedVariableUsage {
+                                        variable: var_def.name.clone(),
+                                        variable_type: (*var_def.ty).clone(),
+                                        variable_location: var_def.location(),
+                                        position: location.name.clone(),
+                                        position_type,
+                                        position_location: arg_value.location(),
+                                    },
+                                );
+                            }
                         }
                     }
                     _ => unsupported_type(diagnostics, arg_value, ty),
@@ -231,7 +308,14 @@ fn value_type(
                 let item_type = ty.same_location(ty.item_type().clone());
                 if type_definition.is_input_type() {
                     for v in li {
-                        value_type(diagnostics, schema, &item_type, v, var_defs);
+                        value_type(
+                            diagnostics,
+                            schema,
+                            &item_type,
+                            v,
+                            var_defs,
+                            location.map(UsageLocation::list_item),
+                        );
                     }
                 } else {
                     unsupported_type(diagnostics, arg_value, &item_type);
@@ -297,26 +381,11 @@ fn value_type(
                     let used_val = obj.iter().find(|(obj_name, ..)| obj_name == input_name);
 
                     if let Some((_, v)) = used_val {
-                        if is_one_of {
-                            if let Some(var_def) =
-                                v.as_variable().and_then(|name| var_defs.get(name))
-                            {
-                                if !var_def.ty.is_non_null() || !var_def.ty.is_assignable_to(ty) {
-                                    diagnostics.push(
-                                        v.location(),
-                                        DiagnosticData::DisallowedVariableUsage {
-                                            variable: var_def.name.clone(),
-                                            variable_type: (*var_def.ty).clone(),
-                                            variable_location: var_def.location(),
-                                            argument: input_name.clone(),
-                                            argument_type: ty.as_ref().clone().non_null(),
-                                            argument_location: v.location(),
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        value_type(diagnostics, schema, ty, v, var_defs);
+                        let field_location = location.map(|_| UsageLocation {
+                            requires_non_null: is_one_of,
+                            ..UsageLocation::of(f)
+                        });
+                        value_type(diagnostics, schema, ty, v, var_defs, field_location);
                     }
                 })
             }

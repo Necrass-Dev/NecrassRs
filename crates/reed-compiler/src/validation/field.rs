@@ -66,7 +66,7 @@ pub(crate) fn validate_field(
                     super::value::validate_values(
                         diagnostics,
                         schema,
-                        &arg_definition.ty,
+                        arg_definition,
                         argument,
                         context.variables,
                     );
@@ -164,13 +164,7 @@ pub(crate) fn validate_field_definition(
     );
     for argument in &field.arguments {
         if let Some(default) = &argument.default_value {
-            super::value::value_of_correct_type(
-                diagnostics,
-                schema,
-                &argument.ty,
-                default,
-                Default::default(),
-            );
+            super::value::value_of_correct_type(diagnostics, schema, &argument.ty, default);
         }
         if argument.is_required() {
             if let Some(deprecated) = argument.directives.get("deprecated") {

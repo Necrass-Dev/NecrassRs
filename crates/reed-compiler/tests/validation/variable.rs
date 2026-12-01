@@ -653,3 +653,208 @@ fn list_variable_references_validate_linearly() {
         |result| assert_eq!(result, Ok(())),
     );
 }
+
+/// A type built from `Int`, used to enumerate variable and location types.
+#[derive(Clone, Copy)]
+enum TestType {
+    Named {
+        non_null: bool,
+    },
+    List {
+        non_null: bool,
+        item: &'static TestType,
+    },
+}
+
+impl TestType {
+    fn non_null(self) -> bool {
+        match self {
+            TestType::Named { non_null } | TestType::List { non_null, .. } => non_null,
+        }
+    }
+
+    fn nullable(self) -> Self {
+        match self {
+            TestType::Named { .. } => TestType::Named { non_null: false },
+            TestType::List { item, .. } => TestType::List {
+                non_null: false,
+                item,
+            },
+        }
+    }
+
+    fn sdl(self) -> String {
+        let (inner, non_null) = match self {
+            TestType::Named { non_null } => ("Int".to_owned(), non_null),
+            TestType::List { non_null, item } => (format!("[{}]", item.sdl()), non_null),
+        };
+        if non_null {
+            format!("{inner}!")
+        } else {
+            inner
+        }
+    }
+}
+
+/// Every type with at most two list levels, each level nullable or non-null.
+fn test_types() -> Vec<TestType> {
+    const NAMED: [TestType; 2] = [
+        TestType::Named { non_null: false },
+        TestType::Named { non_null: true },
+    ];
+    const LISTS: [TestType; 4] = [
+        TestType::List {
+            non_null: false,
+            item: &NAMED[0],
+        },
+        TestType::List {
+            non_null: false,
+            item: &NAMED[1],
+        },
+        TestType::List {
+            non_null: true,
+            item: &NAMED[0],
+        },
+        TestType::List {
+            non_null: true,
+            item: &NAMED[1],
+        },
+    ];
+    let mut types = NAMED.to_vec();
+    types.extend(LISTS);
+    for non_null in [false, true] {
+        for item in &LISTS {
+            types.push(TestType::List { non_null, item });
+        }
+    }
+    types
+}
+
+/// `AreTypesCompatible` from the GraphQL specification.
+fn reference_are_types_compatible(variable: TestType, location: TestType) -> bool {
+    if location.non_null() {
+        if !variable.non_null() {
+            return false;
+        }
+        return reference_are_types_compatible(variable.nullable(), location.nullable());
+    }
+    if variable.non_null() {
+        return reference_are_types_compatible(variable.nullable(), location);
+    }
+    match (variable, location) {
+        (TestType::List { item: variable, .. }, TestType::List { item: location, .. }) => {
+            reference_are_types_compatible(*variable, *location)
+        }
+        (TestType::Named { .. }, TestType::Named { .. }) => true,
+        _ => false,
+    }
+}
+
+/// `IsVariableUsageAllowed` from the GraphQL specification.
+fn reference_is_variable_usage_allowed(
+    variable: TestType,
+    has_non_null_variable_default: bool,
+    location: TestType,
+    has_location_default: bool,
+) -> bool {
+    if location.non_null() && !variable.non_null() {
+        if !has_non_null_variable_default && !has_location_default {
+            return false;
+        }
+        return reference_are_types_compatible(variable, location.nullable());
+    }
+    reference_are_types_compatible(variable, location)
+}
+
+#[test]
+fn variable_usages_match_the_specification_in_every_position() {
+    let types = test_types();
+    let mut sdl = String::from("type Query {\n");
+    let mut inputs = String::new();
+    for (index, ty) in types.iter().enumerate() {
+        let ty = ty.sdl();
+        sdl.push_str(&format!(
+            "  arg{index}(v: {ty}): Int\n  argDefault{index}(v: {ty} = 1): Int\n  item{index}(v: [{ty}]): Int\n  field{index}(v: Field{index}): Int\n  fieldDefault{index}(v: FieldDefault{index}): Int\n"
+        ));
+        inputs.push_str(&format!(
+            "input Field{index} {{ f: {ty} }}\ninput FieldDefault{index} {{ f: {ty} = 1 }}\ndirective @field{index}(v: Field{index}) on FIELD\n"
+        ));
+    }
+    sdl.push_str("}\n");
+    sdl.push_str(&inputs);
+    let schema = reed_compiler::Schema::parse_and_validate(sdl, "schema.graphql").unwrap();
+
+    let mut mismatches = Vec::new();
+    for variable in &types {
+        // Default value suffix, and whether it is a non-null default.
+        let mut defaults = vec![("", false), (" = 1", true)];
+        if !variable.non_null() {
+            defaults.push((" = null", false));
+        }
+        for (default, has_non_null_default) in defaults {
+            for (index, location) in types.iter().enumerate() {
+                let positions = [
+                    (format!("arg{index}(v: $x)"), false),
+                    (format!("argDefault{index}(v: $x)"), true),
+                    (format!("item{index}(v: [$x])"), false),
+                    (format!("field{index}(v: {{f: $x}})"), false),
+                    (format!("fieldDefault{index}(v: {{f: $x}})"), true),
+                    (format!("arg0 @field{index}(v: {{f: $x}})"), false),
+                ];
+                for (selection, has_location_default) in positions {
+                    let query = format!("query($x: {}{default}) {{ {selection} }}", variable.sdl());
+                    let expected = reference_is_variable_usage_allowed(
+                        *variable,
+                        has_non_null_default,
+                        *location,
+                        has_location_default,
+                    );
+                    let result = reed_compiler::ExecutableDocument::parse_and_validate(
+                        &schema,
+                        &query,
+                        "query.graphql",
+                    );
+                    match result {
+                        Ok(_) if expected => {}
+                        Err(errors)
+                            if !expected
+                                && errors.errors.len() == 1
+                                && errors.to_string().contains("cannot be used where") => {}
+                        Ok(_) => mismatches.push(format!("accepted: {query}")),
+                        Err(errors) => mismatches.push(format!("{query}\n{errors}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn nested_variable_usage_reports_the_nearest_name_and_position_type() {
+    let schema = reed_compiler::Schema::parse_and_validate(
+        "input In { req: Int!, list: [Int!] } type Query { inp(v: In): Int, all(v: [In]): Int }",
+        "schema.graphql",
+    )
+    .unwrap();
+    for (query, message) in [
+        (
+            "query($x: [Int]) { inp(v: {req: $x}) }",
+            "variable `$x` of type `[Int]` cannot be used where `Int!` is expected in `req`",
+        ),
+        (
+            "query($x: Int) { inp(v: {req: 1, list: [$x]}) }",
+            "variable `$x` of type `Int` cannot be used where `Int!` is expected in `list`",
+        ),
+        (
+            "query($x: [Int!]) { all(v: [{req: 1, list: [$x]}]) }",
+            "variable `$x` of type `[Int!]` cannot be used where `Int!` is expected in `list`",
+        ),
+    ] {
+        let errors =
+            reed_compiler::ExecutableDocument::parse_and_validate(&schema, query, "query.graphql")
+                .unwrap_err();
+        assert_eq!(errors.errors.len(), 1, "{query}\n{errors}");
+        assert!(errors.to_string().contains(message), "{query}\n{errors}");
+    }
+}
