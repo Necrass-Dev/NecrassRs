@@ -7,7 +7,7 @@ Error: `$cat` variable must be of an input type
    │ 
    │ Help: objects, unions, and interfaces cannot be used because variables can only be of input type
 ───╯
-Error: variable `$cat` of type `Cat` cannot be used for argument `atOtherHomes` of type `Boolean`
+Error: variable `$cat` of type `Cat` cannot be used where `Boolean` is expected in `atOtherHomes`
    ╭─[ 0056_variables_are_input_types.graphql:3:20 ]
    │
  1 │ query takesCat($cat: Cat) {
@@ -27,7 +27,7 @@ Error: `$dog` variable must be of an input type
    │ 
    │ Help: objects, unions, and interfaces cannot be used because variables can only be of input type
 ───╯
-Error: variable `$dog` of type `Dog!` cannot be used for argument `atOtherHomes` of type `Boolean`
+Error: variable `$dog` of type `Dog!` cannot be used where `Boolean` is expected in `atOtherHomes`
    ╭─[ 0056_variables_are_input_types.graphql:9:20 ]
    │
  7 │ query takesDogBang($dog: Dog!) {
@@ -47,7 +47,7 @@ Error: `$pets` variable must be of an input type
     │ 
     │ Help: objects, unions, and interfaces cannot be used because variables can only be of input type
 ────╯
-Error: variable `$pets` of type `[Pet]` cannot be used for argument `booleanListArg` of type `[Boolean!]`
+Error: variable `$pets` of type `[Pet]` cannot be used where `[Boolean!]` is expected in `booleanListArg`
     ╭─[ 0056_variables_are_input_types.graphql:14:15 ]
     │
  13 │ query takesListOfPet($pets: [Pet]) {
@@ -66,7 +66,7 @@ Error: `$catOrDog` variable must be of an input type
     │ 
     │ Help: objects, unions, and interfaces cannot be used because variables can only be of input type
 ────╯
-Error: variable `$catOrDog` of type `CatOrDog` cannot be used for argument `atOtherHomes` of type `Boolean`
+Error: variable `$catOrDog` of type `CatOrDog` cannot be used where `Boolean` is expected in `atOtherHomes`
     ╭─[ 0056_variables_are_input_types.graphql:19:20 ]
     │
  17 │ query takesCatOrDog($catOrDog: CatOrDog) {
@@ -84,7 +84,7 @@ Error: cannot find type `Dragon` in this document
     │                      ────────┬────────  
     │                              ╰────────── not found in this scope
 ────╯
-Error: variable `$catOrDog` of type `Dragon` cannot be used for argument `atOtherHomes` of type `Boolean`
+Error: variable `$catOrDog` of type `Dragon` cannot be used where `Boolean` is expected in `atOtherHomes`
     ╭─[ 0056_variables_are_input_types.graphql:25:20 ]
     │
  23 │ query takesCatOrDog2($catOrDog: Dragon) {

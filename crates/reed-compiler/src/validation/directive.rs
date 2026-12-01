@@ -205,13 +205,7 @@ pub(crate) fn validate_directive_definition(
     );
     for argument in &def.arguments {
         if let Some(default) = &argument.default_value {
-            super::value::value_of_correct_type(
-                diagnostics,
-                schema,
-                &argument.ty,
-                default,
-                Default::default(),
-            );
+            super::value::value_of_correct_type(diagnostics, schema, &argument.ty, default);
         }
         if argument.is_required() {
             if let Some(deprecated) = argument.directives.get("deprecated") {
@@ -345,7 +339,7 @@ pub(crate) fn validate_directives<'dir>(
                         super::value::validate_values(
                             diagnostics,
                             schema,
-                            &input_value.ty,
+                            input_value,
                             argument,
                             var_defs,
                         );

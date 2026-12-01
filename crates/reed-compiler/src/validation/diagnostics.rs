@@ -294,17 +294,19 @@ pub(crate) enum DiagnosticData {
         name: Name,
     },
     #[error(
-        "variable `${variable}` of type `{variable_type}` cannot be used for argument `{argument}` of type `{argument_type}`"
+        "variable `${variable}` of type `{variable_type}` cannot be used where `{position_type}` is expected in `{position}`"
     )]
     DisallowedVariableUsage {
-        /// Name of the variable being used in an argument
+        /// Name of the variable being used
         variable: Name,
         variable_type: Type,
         variable_location: Option<SourceSpan>,
-        /// Name of the argument where variable is used
-        argument: Name,
-        argument_type: Type,
-        argument_location: Option<SourceSpan>,
+        /// Name of the argument or input object field nearest to the usage.
+        /// A list item has no name of its own, so it reports the enclosing one.
+        position: Name,
+        /// Type expected at the usage, which is the item type for a list item
+        position_type: Type,
+        position_location: Option<SourceSpan>,
     },
     #[error("`{name}` directive definition cannot reference itself")]
     RecursiveDirectiveDefinition {
