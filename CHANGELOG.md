@@ -8,6 +8,17 @@ To be released.
 
 ### necrassrs
 
+ -  Fixed a request spending time quadratic in its document size during
+    validation. A request of about 35 KB that selected one field twice with
+    wide object arguments in a fragment spread under many parents occupied an
+    async worker for about half a second before it was rejected, with default
+    `ExecutionOptions` and on any schema. Validation now takes time
+    proportional to the arguments, and `validation_work_multiplier` also
+    bounds the argument comparisons of fields that share a response name.
+    A request that selected one field twice with list arguments of different
+    lengths, such as `{ f(a: [1]) f(a: [1, 2]) }`, was executed with only
+    one of the argument values; it now fails as a request error.
+    [GHSA-mggw-r98c-gpjh]
  -  Fixed requests with wide input objects spending time quadratic in the
     object width before any resolver runs. Coercing an input object literal
     argument, and checking an input object variable against its literal form,
@@ -16,10 +27,28 @@ To be released.
     index the supplied fields and take linear time. Coerced argument values
     are unchanged. [GHSA-cwjw-cc92-2qwf]
 
+[GHSA-mggw-r98c-gpjh]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-mggw-r98c-gpjh
 [GHSA-cwjw-cc92-2qwf]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-cwjw-cc92-2qwf
 
 ### reed-compiler
 
+ -  Fixed validation spending time quadratic in the document size when
+    checking that fields can merge. A fragment spread under many parents
+    repeated the comparison of its fields' arguments, and the hashing of its
+    fields, once for each parent, so a document of about 35 KB with wide
+    object arguments spent about half a second of CPU in validation, even
+    when its arguments were not defined by the schema. Each pair of fields
+    with arguments is now compared once. Validation against a schema also
+    counts these argument comparisons against the validation work limit of
+    `ValidationOptions`, separately from the existing count, so a document
+    whose many distinct field pairs repeat large arguments fails validation
+    with the work limit error. A conflict between fields with arguments in a
+    fragment spread under several parents is now reported once instead of
+    once per parent. [GHSA-mggw-r98c-gpjh]
+ -  Fixed field merging treating list argument values of different lengths
+    as equal when the shorter list matched the beginning of the longer one.
+    A document such as `{ f(a: [1]) f(a: [1, 2]) }` passed validation; it now
+    fails with a conflicting field arguments error. [GHSA-mggw-r98c-gpjh]
  -  Fixed validation spending time quadratic in the size of an input object
     literal. Checking a literal against its input object type, and comparing
     object arguments of fields merged under the same response name, scanned

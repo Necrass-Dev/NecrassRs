@@ -133,7 +133,9 @@ Reed validates the whole executable document before `operationName` selects an
 operation. To bound repeated validation of shared fragments, it rejects a document
 when cumulative weighted visits across operations exceed the larger of 2,048
 visits or eight times its physical node count. The count includes selections,
-directives, arguments, and nested input values. A valid GraphQL document can
+directives, arguments, and nested input values. The same limit applies
+separately to the argument values compared while checking that fields selected
+into one response name can merge. A valid GraphQL document can
 therefore be rejected for excessive validation work. Applications can set the
 multiplier with [`ExecutionOptions`](https://docs.rs/necrassrs/latest/necrassrs/struct.ExecutionOptions.html);
 the minimum remains 2,048, and requests cannot change either setting. CLI-created

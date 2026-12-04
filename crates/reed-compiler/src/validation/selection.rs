@@ -21,38 +21,39 @@ use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::hash::Hash;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 type Arena<'doc> = typed_arena::Arena<Vec<FieldSelection<'doc>>>;
 
 /// Represents a field selected against a parent type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Identity is the field's position in the document, not its contents: hashing or comparing
+/// the contents of a field visits its arguments and nested selections, and validation expands
+/// a shared fragment's fields once for every parent that spreads it.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct FieldSelection<'a> {
-    /// Cached hash: field selections are always hashed at least once, and often multiple times.
-    /// Hashing Node<Field> is not that cheap, so we do it eagerly.
-    hash: u64,
     /// The type of the selection set this field selection is part of.
     pub parent_type: &'a NamedType,
     pub field: &'a Node<executable::Field>,
 }
 
+impl PartialEq for FieldSelection<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.field, other.field) && std::ptr::eq(self.parent_type, other.parent_type)
+    }
+}
+
+impl Eq for FieldSelection<'_> {}
+
 impl Hash for FieldSelection<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hash)
+        std::ptr::hash(self.field, state);
+        std::ptr::hash(self.parent_type, state);
     }
 }
 
 impl<'a> FieldSelection<'a> {
     fn new(parent_type: &'a NamedType, field: &'a Node<executable::Field>) -> Self {
-        static SHARED_RANDOM: OnceLock<ahash::RandomState> = OnceLock::new();
-        let hash = SHARED_RANDOM
-            .get_or_init(Default::default)
-            .hash_one((parent_type, field));
-        Self {
-            hash,
-            parent_type,
-            field,
-        }
+        Self { parent_type, field }
     }
 
     pub(crate) fn coordinate(&self) -> TypeAttributeCoordinate {
@@ -129,9 +130,12 @@ impl<'a> ArgumentLookup<'a> {
 }
 
 /// Check if two field selections from the overlapping types are the same, so the fields can be merged.
+///
+/// Adds the number of argument value comparison steps to `work`.
 fn same_name_and_arguments(
     field_a: FieldSelection<'_>,
     field_b: FieldSelection<'_>,
+    work: &mut usize,
 ) -> Result<(), BuildError> {
     // 2bi. fieldA and fieldB must have identical field names.
     if field_a.field.name != field_b.field.name {
@@ -178,7 +182,7 @@ fn same_name_and_arguments(
             return Err(conflicting_field_argument(Some(arg), None));
         };
 
-        if !same_value(&other_arg.value, &arg.value) {
+        if !same_value(&other_arg.value, &arg.value, work) {
             return Err(conflicting_field_argument(Some(arg), Some(other_arg)));
         }
     }
@@ -192,9 +196,16 @@ fn same_name_and_arguments(
     Ok(())
 }
 
+/// Objects with more fields than this are compared through a hash map of the right object.
+const OBJECT_LOOKUP_THRESHOLD: usize = 20;
+
 /// Compare two input values, with two special cases for objects: assuming no duplicate keys,
 /// and order-independence.
-fn same_value(left: &ast::Value, right: &ast::Value) -> bool {
+///
+/// Adds one to `work` for each value visited and for each object field scanned while looking
+/// up a key, so the total stays proportional to the size of the compared values.
+fn same_value(left: &ast::Value, right: &ast::Value, work: &mut usize) -> bool {
+    *work = work.saturating_add(1);
     match (left, right) {
         (ast::Value::Null, ast::Value::Null) => true,
         (ast::Value::Enum(left), ast::Value::Enum(right)) => left == right,
@@ -203,17 +214,21 @@ fn same_value(left: &ast::Value, right: &ast::Value) -> bool {
         (ast::Value::Float(left), ast::Value::Float(right)) => left == right,
         (ast::Value::Int(left), ast::Value::Int(right)) => left == right,
         (ast::Value::Boolean(left), ast::Value::Boolean(right)) => left == right,
-        (ast::Value::List(left), ast::Value::List(right)) => left
-            .iter()
-            .zip(right.iter())
-            .all(|(left, right)| same_value(left, right)),
+        (ast::Value::List(left), ast::Value::List(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(left, right)| same_value(left, right, work))
+        }
         (ast::Value::Object(left), ast::Value::Object(right)) if left.len() == right.len() => {
             // This check could miss out on keys that exist in `right`, but not in `left`, if `left` contains duplicate keys.
             // We assume that that doesn't happen. GraphQL does not support duplicate keys and
             // that is checked elsewhere in validation.
-            if right.len() > 20 {
+            if right.len() > OBJECT_LOOKUP_THRESHOLD {
                 // Index wide objects so the comparison stays linear. The first occurrence of
                 // a duplicate key wins, as in the linear search below.
+                *work = work.saturating_add(right.len());
                 let mut other = HashMap::default();
                 for (key, value) in right {
                     other.entry(key).or_insert(value);
@@ -221,14 +236,17 @@ fn same_value(left: &ast::Value, right: &ast::Value) -> bool {
                 left.iter().all(|(key, value)| {
                     other
                         .get(key)
-                        .is_some_and(|other_value| same_value(value, other_value))
+                        .is_some_and(|other_value| same_value(value, other_value, work))
                 })
             } else {
                 left.iter().all(|(key, value)| {
-                    right
-                        .iter()
-                        .find(|(other_key, _)| key == other_key)
-                        .is_some_and(|(_, other_value)| same_value(value, other_value))
+                    let Some(index) = right.iter().position(|(other_key, _)| key == other_key)
+                    else {
+                        *work = work.saturating_add(right.len());
+                        return false;
+                    };
+                    *work = work.saturating_add(index + 1);
+                    same_value(value, &right[index].1, work)
                 })
             }
         }
@@ -401,6 +419,9 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
         }
 
         for fields_for_name in self.group_by_output_name(validator.alloc).values() {
+            if validator.work_exceeded {
+                return;
+            }
             let selection_for_name = validator.lookup(fields_for_name);
             for fields_for_parents in
                 selection_for_name.group_by_common_parents(validator.alloc, validator.schema)
@@ -413,10 +434,7 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
                     continue;
                 };
                 for field_b in rest {
-                    if let Err(diagnostic) = same_name_and_arguments(*field_a, *field_b) {
-                        diagnostics.push(field_b.field.location(), diagnostic);
-                        continue;
-                    }
+                    validator.check_same_name_and_arguments(*field_a, *field_b, diagnostics);
                 }
 
                 let mut nested_selection_sets = fields_for_parents
@@ -512,22 +530,37 @@ pub(crate) struct FieldsInSetCanMerge<'alloc, 's, 'doc> {
     /// The value is an Rc because it needs to have an independent lifetime from `self`,
     /// so the cache can be updated while a field set is borrowed.
     cache: HashMap<&'alloc [FieldSelection<'doc>], Rc<MergedFieldSet<'alloc, 'doc>>>,
+    /// Field pairs with arguments whose names and arguments were already compared.
+    ///
+    /// A pair can occur in many merged field sets, for example when a fragment is spread under
+    /// many parents. It is compared and any conflict is reported only once. Each entry is
+    /// charged to the work limit, which bounds the size of this set.
+    compared_pairs: HashSet<(FieldSelection<'doc>, FieldSelection<'doc>)>,
+    /// Argument comparison work still allowed before validation fails closed.
+    remaining_work: usize,
+    /// Whether the argument comparison work exceeded the limit.
+    work_exceeded: bool,
     // The recursion limit is used for two separate recursions, but they are not interleaved,
     // so the effective limit does apply to field nesting levels in both cases.
     recursion_limit: LimitTracker,
 }
 
 impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
+    /// `work_limit` bounds the argument value comparison steps across all operations.
     pub(crate) fn new(
         alloc: &'alloc Arena<'doc>,
         schema: &'s schema::Schema,
         document: &'doc executable::ExecutableDocument,
+        work_limit: usize,
     ) -> Self {
         Self {
             alloc,
             schema,
             document,
             cache: Default::default(),
+            compared_pairs: Default::default(),
+            remaining_work: work_limit,
+            work_exceeded: false,
             recursion_limit: LimitTracker::new(FIELD_DEPTH_LIMIT),
         }
     }
@@ -545,6 +578,9 @@ impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
         operation: &'doc Node<executable::Operation>,
         diagnostics: &mut DiagnosticList,
     ) {
+        if self.work_exceeded {
+            return;
+        }
         let fields = self.expand_selections(std::iter::once(&operation.selection_set));
         let set = self.lookup(fields);
         set.same_response_shape_by_name(self, diagnostics);
@@ -552,6 +588,46 @@ impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
 
         if self.recursion_limit.high > self.recursion_limit.limit {
             diagnostics.push(operation.location(), super::Details::RecursionLimitError);
+        }
+    }
+
+    /// Report a conflict if two fields selected into one response name differ in name or
+    /// arguments.
+    ///
+    /// A pair where either field has arguments is compared once, and its comparison is charged
+    /// to the work limit. A pair without arguments takes constant time and is checked each time
+    /// it occurs, as before.
+    fn check_same_name_and_arguments(
+        &mut self,
+        field_a: FieldSelection<'doc>,
+        field_b: FieldSelection<'doc>,
+        diagnostics: &mut DiagnosticList,
+    ) {
+        if self.work_exceeded {
+            return;
+        }
+        if field_a.field.arguments.is_empty() && field_b.field.arguments.is_empty() {
+            if let Err(diagnostic) = same_name_and_arguments(field_a, field_b, &mut 0) {
+                diagnostics.push(field_b.field.location(), diagnostic);
+            }
+            return;
+        }
+        if !self.compared_pairs.insert((field_a, field_b)) {
+            return;
+        }
+        // The pair itself counts as one step, so that every remembered pair is charged.
+        let mut work = 1;
+        let result = same_name_and_arguments(field_a, field_b, &mut work);
+        #[cfg(test)]
+        super::record_argument_comparison_work(work);
+        let Some(remaining_work) = self.remaining_work.checked_sub(work) else {
+            self.work_exceeded = true;
+            diagnostics.push(None, super::Details::ValidationWorkLimitExceeded);
+            return;
+        };
+        self.remaining_work = remaining_work;
+        if let Err(diagnostic) = result {
+            diagnostics.push(field_b.field.location(), diagnostic);
         }
     }
 

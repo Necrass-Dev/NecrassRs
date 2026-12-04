@@ -1399,3 +1399,74 @@ mod return_types {
         );
     }
 }
+
+const ARGUMENT_VALUE_SCHEMA: &str =
+    "scalar JSON type Query { list(a: [Int]): Int object(a: JSON): Int }";
+
+#[track_caller]
+fn argument_value_errors(query: &str) -> Option<String> {
+    let schema = Schema::parse_and_validate(ARGUMENT_VALUE_SCHEMA, "schema.graphql").unwrap();
+    ExecutableDocument::parse_and_validate(&schema, query, "query.graphql")
+        .err()
+        .map(|errors| errors.errors.to_string())
+}
+
+#[test]
+fn list_arguments_of_different_lengths_conflict() {
+    assert_eq!(
+        argument_value_errors("{ list(a: [1, 2]) list(a: [1, 2]) }"),
+        None
+    );
+    for query in [
+        "{ list(a: [1]) list(a: [1, 2]) }",
+        "{ list(a: [1, 2]) list(a: [1]) }",
+        "{ list(a: []) list(a: [1]) }",
+        "{ object(a: {x: [1]}) object(a: {x: [1, 2]}) }",
+    ] {
+        let errors = argument_value_errors(query).expect(query);
+        assert!(
+            errors.contains("conflicting field arguments"),
+            "{query}: {errors}"
+        );
+    }
+}
+
+#[test]
+fn wide_object_arguments_compare_by_key() {
+    let object = |keys: &[usize], changed: Option<usize>| {
+        let fields = keys
+            .iter()
+            .map(|key| match changed {
+                Some(changed) if changed == *key => format!("k{key}: {{nested: 1}}"),
+                _ => format!("k{key}: {{nested: 0}}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("{{{fields}}}")
+    };
+    // Below and above the size at which objects are compared through a lookup table.
+    for size in [3, 64] {
+        let forward = (0..size).collect::<Vec<_>>();
+        let reverse = (0..size).rev().collect::<Vec<_>>();
+        let renamed = (1..=size).collect::<Vec<_>>();
+
+        let same = format!(
+            "{{ object(a: {}) object(a: {}) }}",
+            object(&forward, None),
+            object(&reverse, None)
+        );
+        assert_eq!(argument_value_errors(&same), None, "{size} keys");
+
+        for (left, right) in [
+            (object(&forward, None), object(&reverse, Some(0))),
+            (object(&forward, None), object(&renamed, None)),
+        ] {
+            let query = format!("{{ object(a: {left}) object(a: {right}) }}");
+            let errors = argument_value_errors(&query).expect(&query);
+            assert!(
+                errors.contains("conflicting field arguments"),
+                "{size} keys: {errors}"
+            );
+        }
+    }
+}

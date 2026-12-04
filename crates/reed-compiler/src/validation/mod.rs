@@ -56,6 +56,9 @@ pub struct ValidationOptions {
     ///
     /// The effective limit is `max(2048, physical_work * work_multiplier)`.
     /// A value of zero applies only the 2,048-work minimum.
+    /// Field-merging validation applies the same limit separately to the
+    /// steps spent comparing argument values of fields selected into one
+    /// response name; each pair of fields is compared once.
     pub work_multiplier: usize,
     /// Maximum number of diagnostics reported for one document.
     ///
@@ -92,6 +95,21 @@ pub(crate) fn record_executable_validation_visit() {
 #[cfg(test)]
 fn take_executable_validation_visits() -> usize {
     EXECUTABLE_VALIDATION_VISITS.with(|visits| visits.replace(0))
+}
+
+#[cfg(test)]
+thread_local! {
+    static ARGUMENT_COMPARISON_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_argument_comparison_work(work: usize) {
+    ARGUMENT_COMPARISON_WORK.with(|total| total.set(total.get() + work));
+}
+
+#[cfg(test)]
+fn take_argument_comparison_work() -> usize {
+    ARGUMENT_COMPARISON_WORK.with(|total| total.replace(0))
 }
 
 /// Wraps a [`Schema`] or [`ExecutableDocument`] to mark it
@@ -1538,7 +1556,9 @@ where
 
 #[cfg(test)]
 mod validation_work_regression {
+    use super::take_argument_comparison_work;
     use super::take_executable_validation_visits;
+    use crate::validation::ValidationOptions;
     use crate::{ExecutableDocument, Schema};
 
     #[test]
@@ -1651,6 +1671,112 @@ mod validation_work_regression {
             .errors;
         assert!(errors.to_string().contains("too much validation work"));
         assert!(errors.len() <= 129, "{} diagnostics", errors.len());
+    }
+
+    const WIDE_ARGUMENT_SCHEMA: &str =
+        "scalar JSON type Query { wide(a: JSON): Int nested: Query hello: Int }";
+
+    /// A fragment selecting `wide` twice with object arguments of `keys` fields, listed in
+    /// opposite orders, spread under `parents` parents that each add a distinct field so that
+    /// no merged field set is shared between parents.
+    fn repeated_wide_argument_document(keys: usize, parents: usize, last_value: &str) -> String {
+        let forward = (0..keys)
+            .map(|index| format!("k{index}: \"\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let reverse = (0..keys)
+            .rev()
+            .map(|index| match index {
+                0 => format!("k0: {last_value}"),
+                _ => format!("k{index}: \"\""),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut document = String::from("{");
+        for index in 0..parents {
+            document.push_str(&format!(" p{index}: nested {{ ...Wide x{index}: hello }}"));
+        }
+        document.push_str(&format!(
+            " }} fragment Wide on Query {{ wide(a: {{{forward}}}) wide(a: {{{reverse}}}) }}"
+        ));
+        document
+    }
+
+    #[test]
+    fn shared_wide_argument_comparisons_are_not_repeated() {
+        let schema = Schema::parse_and_validate(WIDE_ARGUMENT_SCHEMA, "schema.graphql").unwrap();
+        let keys = 1000;
+
+        take_argument_comparison_work();
+        let equal = repeated_wide_argument_document(keys, 300, "\"\"");
+        ExecutableDocument::parse_and_validate(&schema, equal, "equal.graphql").unwrap();
+        let work = take_argument_comparison_work();
+        assert!(
+            work <= 4 * keys,
+            "equal arguments took {work} comparison steps for {keys} keys"
+        );
+
+        let different = repeated_wide_argument_document(keys, 300, "\"different\"");
+        let errors =
+            ExecutableDocument::parse_and_validate(&schema, different, "different.graphql")
+                .unwrap_err()
+                .errors;
+        let work = take_argument_comparison_work();
+        assert!(
+            work <= 4 * keys,
+            "different arguments took {work} comparison steps for {keys} keys"
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|error| error
+                    .error
+                    .to_string()
+                    .contains("conflicting field arguments"))
+                .count(),
+            1,
+            "{errors}"
+        );
+    }
+
+    #[test]
+    fn argument_comparisons_respect_validation_work_limit() {
+        let schema = Schema::parse_and_validate(WIDE_ARGUMENT_SCHEMA, "schema.graphql").unwrap();
+        let list = (0..16).map(|_| "0").collect::<Vec<_>>().join(", ");
+        // Every parent's own `wide` field is compared with each `wide` field of the shared
+        // fragment, so the distinct comparisons grow with parents times fragment fields.
+        let mut document = String::from("{");
+        for index in 0..64 {
+            document.push_str(&format!(
+                " p{index}: nested {{ wide(a: [{list}]) ...Shared }}"
+            ));
+        }
+        document.push_str(" } fragment Shared on Query {");
+        for _ in 0..64 {
+            document.push_str(&format!(" wide(a: [{list}])"));
+        }
+        document.push_str(" }");
+
+        let errors = ExecutableDocument::parse_and_validate(&schema, &document, "query.graphql")
+            .unwrap_err()
+            .errors;
+        assert!(
+            errors.to_string().contains("too much validation work"),
+            "{errors}"
+        );
+        assert_eq!(errors.len(), 1, "{errors}");
+
+        let options = ValidationOptions {
+            work_multiplier: 1000,
+            ..ValidationOptions::default()
+        };
+        ExecutableDocument::parse_and_validate_with_options(
+            &schema,
+            document,
+            "query.graphql",
+            options,
+        )
+        .unwrap();
     }
 }
 
