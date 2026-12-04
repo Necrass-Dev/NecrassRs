@@ -16,6 +16,7 @@ mod name;
 mod one_of;
 mod parser;
 mod response_node_limit;
+mod result_coercion;
 mod schema;
 mod serde;
 mod validation;

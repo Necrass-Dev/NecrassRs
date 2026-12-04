@@ -63,6 +63,16 @@ To be released.
 
 ### reed-compiler
 
+ -  Fixed result coercion errors exposing the value a resolver returned. When
+    a resolver returned a value that did not fit a field's enum or built-in
+    scalar type, the field error message included the whole value, so a
+    resolver mistakenly returning an internal record for an `ID` field sent
+    that record to the client. These messages now name only the expected type
+    and the kind of the returned value, such as "resolver returned an object,
+    expected ID". A string outside an enum now reads "resolver returned a
+    string that is not a value of enum `T`", and an out-of-range integer
+    reads "resolver returned an integer which overflows Int".
+    [GHSA-cv3q-6wcv-f94f]
  -  Fixed validation spending time quadratic in the document size when
     checking that fields can merge. A fragment spread under many parents
     repeated the comparison of its fields' arguments, and the hashing of its
@@ -100,6 +110,8 @@ To be released.
     limit of 64 MiB, and the depth limit now also counts nesting filled in from
     default values. Coercion stops with a request error as soon as a limit is
     exceeded. [GHSA-pcw7-6hm5-vf8f]
+
+[GHSA-cv3q-6wcv-f94f]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-cv3q-6wcv-f94f
 
 
 Version 0.4.10
