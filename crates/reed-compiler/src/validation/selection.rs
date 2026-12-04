@@ -64,41 +64,18 @@ impl<'a> FieldSelection<'a> {
     }
 }
 
-/// Expand one or more selection sets to a list of all fields selected.
-fn expand_selections<'doc>(
-    fragments: &'doc IndexMap<Name, Node<executable::Fragment>>,
-    selection_sets: impl Iterator<Item = &'doc executable::SelectionSet>,
-) -> Vec<FieldSelection<'doc>> {
-    let mut selections = vec![];
-    let mut queue: VecDeque<&executable::SelectionSet> = selection_sets.collect();
-    let mut seen_fragments = HashSet::with_hasher(ahash::RandomState::new());
-
-    while let Some(next_set) = queue.pop_front() {
-        for selection in &next_set.selections {
-            #[cfg(test)]
-            super::record_executable_validation_visit();
-            match selection {
-                executable::Selection::Field(field) => {
-                    selections.push(FieldSelection::new(&next_set.ty, field))
-                }
-                executable::Selection::InlineFragment(spread) => {
-                    queue.push_back(&spread.selection_set)
-                }
-                executable::Selection::FragmentSpread(spread)
-                    if seen_fragments.insert(&spread.fragment_name) =>
-                {
-                    if let Some(fragment) = fragments.get(&spread.fragment_name) {
-                        queue.push_back(&fragment.selection_set);
-                    }
-                }
-                executable::Selection::FragmentSpread(_) => {
-                    // Already seen
-                }
-            }
-        }
-    }
-
-    selections
+/// One top-level selection of the selection sets given to an expansion.
+///
+/// Expansion visits the selection sets in order and follows inline fragments and named
+/// fragments breadth-first. A field with the type it is selected on, an inline fragment's
+/// selection set, and a fragment name each determine everything expansion visits for them, so
+/// selection sets with equal lists of atoms expand to the same fields. A fragment spread under
+/// many parents is expanded once for all parents whose other top-level selections are equal.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ExpansionAtom<'doc> {
+    Field(FieldSelection<'doc>),
+    InlineFragment(*const executable::SelectionSet),
+    FragmentSpread(&'doc Name),
 }
 
 fn is_composite(ty: &schema::ExtendedType) -> bool {
@@ -352,6 +329,10 @@ struct MergedFieldSet<'alloc, 'doc> {
     grouped_by_common_parents: OnceCell<Vec<&'alloc [FieldSelection<'doc>]>>,
     same_response_shape_guard: OnceBool,
     same_for_common_parents_guard: OnceBool,
+    /// Guards the check of this set as the fields of one response name, grouped by common
+    /// parents. Many merged field sets can contain the same response name group, for example
+    /// when a fragment is spread under many parents, and the check depends only on its fields.
+    common_parents_group_guard: OnceBool,
 }
 
 impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
@@ -362,6 +343,7 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
             grouped_by_common_parents: Default::default(),
             same_response_shape_guard: OnceBool::new(),
             same_for_common_parents_guard: OnceBool::new(),
+            common_parents_group_guard: OnceBool::new(),
         }
     }
 
@@ -380,6 +362,9 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
         }
 
         for fields_for_name in self.group_by_output_name(validator.alloc).values() {
+            if validator.work_exceeded {
+                return;
+            }
             let Some((field_a, rest)) = fields_for_name.split_first() else {
                 continue;
             };
@@ -397,7 +382,7 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
                 .filter(|set| !set.selections.is_empty())
                 .peekable();
             if nested_selection_sets.peek().is_some() {
-                let merged_set = validator.expand_selections(nested_selection_sets);
+                let merged_set = validator.expand_selections(nested_selection_sets, diagnostics);
                 validator.same_response_shape_by_name(merged_set, diagnostics);
             }
         }
@@ -423,9 +408,14 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
                 return;
             }
             let selection_for_name = validator.lookup(fields_for_name);
-            for fields_for_parents in
-                selection_for_name.group_by_common_parents(validator.alloc, validator.schema)
-            {
+            if selection_for_name.common_parents_group_guard.already_done() {
+                continue;
+            }
+            let Some(groups) = selection_for_name.group_by_common_parents(validator, diagnostics)
+            else {
+                return;
+            };
+            for fields_for_parents in groups {
                 // 2bi. fieldA and fieldB must have identical field names.
                 // 2bii. fieldA and fieldB must have identical sets of arguments.
                 // The same arguments check is reflexive so we don't need to check all
@@ -434,7 +424,12 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
                     continue;
                 };
                 for field_b in rest {
+                    #[cfg(test)]
+                    super::record_common_parent_pair_check();
                     validator.check_same_name_and_arguments(*field_a, *field_b, diagnostics);
+                }
+                if validator.work_exceeded {
+                    return;
                 }
 
                 let mut nested_selection_sets = fields_for_parents
@@ -443,7 +438,8 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
                     .filter(|set| !set.selections.is_empty())
                     .peekable();
                 if nested_selection_sets.peek().is_some() {
-                    let merged_set = validator.expand_selections(nested_selection_sets);
+                    let merged_set =
+                        validator.expand_selections(nested_selection_sets, diagnostics);
                     validator.same_for_common_parents_by_name(merged_set, diagnostics);
                 }
             }
@@ -470,41 +466,52 @@ impl<'alloc, 'doc> MergedFieldSet<'alloc, 'doc> {
     /// Returns potentially overlapping groups of fields. Fields overlap if they are selected from
     /// the same concrete type or if they are selected from an abstract type (future schema changes
     /// can make any abstract type overlap with any other type).
+    ///
+    /// Fields selected from an abstract type join every concrete group. Those copies are charged
+    /// to the work limit before they are allocated; `None` means the limit was exceeded.
     fn group_by_common_parents(
         &self,
-        alloc: &'alloc Arena<'doc>,
-        schema: &schema::Schema,
-    ) -> &Vec<&'alloc [FieldSelection<'doc>]> {
-        self.grouped_by_common_parents.get_or_init(|| {
-            let mut abstract_parents = vec![];
-            let mut concrete_parents = IndexMap::<_, Vec<_>>::with_hasher(Default::default());
-            for selection in self.selections {
-                match schema.types.get(selection.parent_type) {
-                    Some(schema::ExtendedType::Object(object)) => {
-                        concrete_parents
-                            .entry(object.name.clone())
-                            .or_default()
-                            .push(*selection);
-                    }
-                    Some(schema::ExtendedType::Interface(_) | schema::ExtendedType::Union(_)) => {
-                        abstract_parents.push(*selection);
-                    }
-                    _ => {}
+        validator: &mut FieldsInSetCanMerge<'alloc, '_, 'doc>,
+        diagnostics: &mut DiagnosticList,
+    ) -> Option<&Vec<&'alloc [FieldSelection<'doc>]>> {
+        if let Some(groups) = self.grouped_by_common_parents.get() {
+            return Some(groups);
+        }
+        let mut abstract_parents = vec![];
+        let mut concrete_parents = IndexMap::<_, Vec<_>>::with_hasher(Default::default());
+        for selection in self.selections {
+            match validator.schema.types.get(selection.parent_type) {
+                Some(schema::ExtendedType::Object(object)) => {
+                    concrete_parents
+                        .entry(object.name.clone())
+                        .or_default()
+                        .push(*selection);
                 }
+                Some(schema::ExtendedType::Interface(_) | schema::ExtendedType::Union(_)) => {
+                    abstract_parents.push(*selection);
+                }
+                _ => {}
             }
+        }
 
-            if concrete_parents.is_empty() {
-                vec![alloc.alloc(abstract_parents)]
-            } else {
-                concrete_parents
-                    .into_values()
-                    .map(|mut group| {
-                        group.extend(abstract_parents.iter().copied());
-                        alloc.alloc(group).as_slice()
-                    })
-                    .collect()
+        let groups = if concrete_parents.is_empty() {
+            vec![validator.alloc.alloc(abstract_parents).as_slice()]
+        } else {
+            let copies = concrete_parents
+                .len()
+                .saturating_mul(abstract_parents.len());
+            if !validator.charge_work(copies, diagnostics) {
+                return None;
             }
-        })
+            concrete_parents
+                .into_values()
+                .map(|mut group| {
+                    group.extend(abstract_parents.iter().copied());
+                    validator.alloc.alloc(group).as_slice()
+                })
+                .collect()
+        };
+        Some(self.grouped_by_common_parents.get_or_init(|| groups))
     }
 }
 
@@ -530,15 +537,36 @@ pub(crate) struct FieldsInSetCanMerge<'alloc, 's, 'doc> {
     /// The value is an Rc because it needs to have an independent lifetime from `self`,
     /// so the cache can be updated while a field set is borrowed.
     cache: HashMap<&'alloc [FieldSelection<'doc>], Rc<MergedFieldSet<'alloc, 'doc>>>,
+    /// Merged field sets by the address and length of their arena allocation.
+    ///
+    /// Hashing a list compares its fields, so a cached expansion shared by many parents is
+    /// looked up by address first. Each allocation is then hashed by its fields only once.
+    cache_by_address:
+        HashMap<(*const FieldSelection<'doc>, usize), Rc<MergedFieldSet<'alloc, 'doc>>>,
+    /// Expansions by the selection sets that were expanded.
+    ///
+    /// Both field-merging passes expand the same nested selection sets.
+    expansions_by_sets:
+        HashMap<Vec<*const executable::SelectionSet>, &'alloc [FieldSelection<'doc>]>,
+    /// Expansions by the top-level selections of the selection sets that were expanded.
+    ///
+    /// Parents that spread a shared fragment next to equal selections share its expansion
+    /// instead of copying the fragment's fields for each parent.
+    expansions_by_atoms: HashMap<Vec<ExpansionAtom<'doc>>, &'alloc [FieldSelection<'doc>]>,
     /// Field pairs with arguments whose names and arguments were already compared.
     ///
     /// A pair can occur in many merged field sets, for example when a fragment is spread under
     /// many parents. It is compared and any conflict is reported only once. Each entry is
     /// charged to the work limit, which bounds the size of this set.
     compared_pairs: HashSet<(FieldSelection<'doc>, FieldSelection<'doc>)>,
-    /// Argument comparison work still allowed before validation fails closed.
+    /// Field-merging work still allowed before validation fails closed.
+    ///
+    /// Expanding selection sets that are not cached charges one step for each selection it
+    /// visits, grouping charges the copies of fields selected from abstract types, and comparing
+    /// arguments charges its comparison steps. Cached expansions and merged field sets are free,
+    /// so the time and memory of field merging stay proportional to the charged work.
     remaining_work: usize,
-    /// Whether the argument comparison work exceeded the limit.
+    /// Whether the field-merging work exceeded the limit.
     work_exceeded: bool,
     // The recursion limit is used for two separate recursions, but they are not interleaved,
     // so the effective limit does apply to field nesting levels in both cases.
@@ -546,7 +574,7 @@ pub(crate) struct FieldsInSetCanMerge<'alloc, 's, 'doc> {
 }
 
 impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
-    /// `work_limit` bounds the argument value comparison steps across all operations.
+    /// `work_limit` bounds the field-merging work across all operations.
     pub(crate) fn new(
         alloc: &'alloc Arena<'doc>,
         schema: &'s schema::Schema,
@@ -558,6 +586,9 @@ impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
             schema,
             document,
             cache: Default::default(),
+            cache_by_address: Default::default(),
+            expansions_by_sets: Default::default(),
+            expansions_by_atoms: Default::default(),
             compared_pairs: Default::default(),
             remaining_work: work_limit,
             work_exceeded: false,
@@ -565,12 +596,127 @@ impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
         }
     }
 
+    /// Charges field-merging work and reports an exceeded limit once.
+    ///
+    /// Returns whether the work is within the limit.
+    fn charge_work(&mut self, work: usize, diagnostics: &mut DiagnosticList) -> bool {
+        if self.work_exceeded {
+            return false;
+        }
+        let Some(remaining_work) = self.remaining_work.checked_sub(work) else {
+            self.work_exceeded = true;
+            diagnostics.push(None, super::Details::ValidationWorkLimitExceeded);
+            return false;
+        };
+        self.remaining_work = remaining_work;
+        true
+    }
+
+    /// Expand one or more selection sets to a list of all fields selected.
+    ///
+    /// Returns an empty list once the work limit is exceeded.
     fn expand_selections(
-        &self,
+        &mut self,
         selection_sets: impl Iterator<Item = &'doc executable::SelectionSet>,
+        diagnostics: &mut DiagnosticList,
     ) -> &'alloc [FieldSelection<'doc>] {
-        self.alloc
-            .alloc(expand_selections(&self.document.fragments, selection_sets))
+        if self.work_exceeded {
+            return &[];
+        }
+        let selection_sets: Vec<&'doc executable::SelectionSet> = selection_sets.collect();
+        let set_key: Vec<_> = selection_sets
+            .iter()
+            .map(|set| std::ptr::from_ref(*set))
+            .collect();
+        if let Some(fields) = self.expansions_by_sets.get(&set_key) {
+            return fields;
+        }
+
+        let top_level = selection_sets.iter().fold(0usize, |work, set| {
+            work.saturating_add(set.selections.len())
+        });
+        if !self.charge_work(top_level, diagnostics) {
+            return &[];
+        }
+        let atoms: Vec<_> = selection_sets
+            .iter()
+            .copied()
+            .flat_map(|set| {
+                set.selections.iter().map(move |selection| match selection {
+                    executable::Selection::Field(field) => {
+                        ExpansionAtom::Field(FieldSelection::new(&set.ty, field))
+                    }
+                    executable::Selection::InlineFragment(inline) => {
+                        ExpansionAtom::InlineFragment(&inline.selection_set)
+                    }
+                    executable::Selection::FragmentSpread(spread) => {
+                        ExpansionAtom::FragmentSpread(&spread.fragment_name)
+                    }
+                })
+            })
+            .collect();
+        let fields = match self.expansions_by_atoms.get(&atoms) {
+            Some(fields) => *fields,
+            None => {
+                let Some(fields) = self.expand_uncached(&selection_sets, diagnostics) else {
+                    return &[];
+                };
+                let fields = self.alloc.alloc(fields).as_slice();
+                self.expansions_by_atoms.insert(atoms, fields);
+                fields
+            }
+        };
+        self.expansions_by_sets.insert(set_key, fields);
+        fields
+    }
+
+    /// Expands selection sets whose top-level selections were already charged.
+    ///
+    /// Each inline fragment and named fragment is charged before its selections are visited,
+    /// so a large expansion stops at the work limit instead of allocating first.
+    fn expand_uncached(
+        &mut self,
+        selection_sets: &[&'doc executable::SelectionSet],
+        diagnostics: &mut DiagnosticList,
+    ) -> Option<Vec<FieldSelection<'doc>>> {
+        let fragments = &self.document.fragments;
+        let mut selections = vec![];
+        let mut queue: VecDeque<&'doc executable::SelectionSet> =
+            selection_sets.iter().copied().collect();
+        let mut seen_fragments = HashSet::with_hasher(ahash::RandomState::new());
+        let mut uncharged_sets = selection_sets.len();
+
+        while let Some(next_set) = queue.pop_front() {
+            if uncharged_sets > 0 {
+                uncharged_sets -= 1;
+            } else if !self.charge_work(next_set.selections.len(), diagnostics) {
+                return None;
+            }
+            for selection in &next_set.selections {
+                #[cfg(test)]
+                super::record_executable_validation_visit();
+                match selection {
+                    executable::Selection::Field(field) => {
+                        selections.push(FieldSelection::new(&next_set.ty, field))
+                    }
+                    executable::Selection::InlineFragment(spread) => {
+                        queue.push_back(&spread.selection_set)
+                    }
+                    executable::Selection::FragmentSpread(spread)
+                        if seen_fragments.insert(&spread.fragment_name) =>
+                    {
+                        if let Some(fragment) = fragments.get(&spread.fragment_name) {
+                            queue.push_back(&fragment.selection_set);
+                        }
+                    }
+                    executable::Selection::FragmentSpread(_) => {
+                        // Already seen
+                    }
+                }
+            }
+        }
+
+        Some(selections)
     }
 
     pub(crate) fn validate_operation(
@@ -581,7 +727,7 @@ impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
         if self.work_exceeded {
             return;
         }
-        let fields = self.expand_selections(std::iter::once(&operation.selection_set));
+        let fields = self.expand_selections(std::iter::once(&operation.selection_set), diagnostics);
         let set = self.lookup(fields);
         set.same_response_shape_by_name(self, diagnostics);
         set.same_for_common_parents_by_name(self, diagnostics);
@@ -620,12 +766,9 @@ impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
         let result = same_name_and_arguments(field_a, field_b, &mut work);
         #[cfg(test)]
         super::record_argument_comparison_work(work);
-        let Some(remaining_work) = self.remaining_work.checked_sub(work) else {
-            self.work_exceeded = true;
-            diagnostics.push(None, super::Details::ValidationWorkLimitExceeded);
+        if !self.charge_work(work, diagnostics) {
             return;
-        };
-        self.remaining_work = remaining_work;
+        }
         if let Err(diagnostic) = result {
             diagnostics.push(field_b.field.location(), diagnostic);
         }
@@ -635,10 +778,17 @@ impl<'alloc, 's, 'doc> FieldsInSetCanMerge<'alloc, 's, 'doc> {
         &mut self,
         selections: &'alloc [FieldSelection<'doc>],
     ) -> Rc<MergedFieldSet<'alloc, 'doc>> {
-        self.cache
+        let address = (selections.as_ptr(), selections.len());
+        if let Some(set) = self.cache_by_address.get(&address) {
+            return set.clone();
+        }
+        let set = self
+            .cache
             .entry(selections)
             .or_insert_with(|| Rc::new(MergedFieldSet::new(selections)))
-            .clone()
+            .clone();
+        self.cache_by_address.insert(address, set.clone());
+        set
     }
 
     fn same_for_common_parents_by_name(

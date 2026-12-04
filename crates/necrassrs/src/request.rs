@@ -305,6 +305,29 @@ mod tests {
     }
 
     #[test]
+    fn validation_work_limit_rejects_fragments_expanded_under_many_parents() {
+        let schema =
+            Schema::parse_and_validate("type Query { hello: String }", "schema.graphql").unwrap();
+        // Each parent selects `__typename` next to the spread, so field merging would expand
+        // the fragment again for every parent.
+        let mut document = String::from("{");
+        for index in 0..800 {
+            document.push_str(&format!("p{index}:__schema{{__typename...H}}"));
+        }
+        document.push_str("}fragment H on __Schema{");
+        document.push_str(&"__typename ".repeat(3700));
+        document.push('}');
+
+        let error = prepare_request(&schema, &Request::new(document)).unwrap_err();
+        assert!(!error.syntax_error);
+        assert_eq!(error.errors.len(), 1);
+        assert_eq!(
+            error.errors[0].message,
+            "executable document requires too much validation work"
+        );
+    }
+
+    #[test]
     fn unknown_operation_name_is_rejected() {
         let schema = operation_schema();
         let request = Request::new(MULTIPLE_OPERATIONS).with_operation_name("Missing");

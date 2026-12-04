@@ -266,7 +266,7 @@ fn exceeds_selection_depth(document: &ExecutableDocument) -> bool {
 /// Returns the validation work limit, or `None` when traversing the operations with their
 /// fragments exceeds it.
 ///
-/// Field merging applies the same limit separately to its argument comparisons.
+/// Field merging applies the same limit separately to its expansions and argument comparisons.
 fn validation_work_limit(
     document: &ExecutableDocument,
     options: ValidationOptions,

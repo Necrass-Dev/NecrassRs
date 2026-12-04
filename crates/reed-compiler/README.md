@@ -43,9 +43,17 @@ applies to standalone validation. Applications can change the multiplier through
 [`ValidationOptions`][validation-options]; GraphQL requests cannot change it.
 
 Validation against a schema applies the same limit separately to field merging.
-There it counts the argument values compared between fields selected into one
-response name, comparing each pair of fields once, so a document whose many
-distinct field pairs repeat large arguments may also be rejected.
+There it counts the selections visited while merging the selection sets of fields
+that share a response name, a copy of each field selected on an interface or
+union for every object type that selects the same response name, and the
+argument values compared between those fields. A fragment is expanded once for
+all parents that select only the same fragment spreads, but a parent that
+selects its own fields next to the spread expands the fragment again, even when
+another parent selects the same text. Each pair of fields is compared once. A
+document that spreads a large fragment under many parents with their own fields,
+that selects one response name many times on an interface and on many of its
+object types, or whose many distinct field pairs repeat large arguments, may
+therefore be rejected.
 
 [validation-options]: https://docs.rs/reed-compiler/latest/reed_compiler/validation/struct.ValidationOptions.html
 
