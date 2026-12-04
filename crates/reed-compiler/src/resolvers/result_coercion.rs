@@ -246,6 +246,22 @@ async fn complete_list_value<'a, 'b>(
     Ok(Some(completed_list.into()))
 }
 
+/// Describes a resolver value by its JSON kind for client-facing errors.
+///
+/// Result coercion errors reach clients, so they must not echo the rejected value,
+/// which may hold data the field was never meant to expose.
+fn value_kind(value: &JsonValue) -> &'static str {
+    match value {
+        JsonValue::Null => "null",
+        JsonValue::Bool(_) => "a boolean",
+        JsonValue::Number(number) if number.is_f64() => "a float",
+        JsonValue::Number(_) => "an integer",
+        JsonValue::String(_) => "a string",
+        JsonValue::Array(_) => "a list",
+        JsonValue::Object(_) => "an object",
+    }
+}
+
 fn complete_leaf_value(
     ctx: &mut ExecutionContext<'_>,
     path: LinkedPath<'_>,
@@ -268,6 +284,7 @@ fn complete_leaf_value(
             }
         };
     }
+    let kind = value_kind(&json_value);
     match ty_def {
         ExtendedType::InputObject(_) => unreachable!(), // early return above
         ExtendedType::Object(_) | ExtendedType::Interface(_) | ExtendedType::Union(_) => {
@@ -279,7 +296,10 @@ fn complete_leaf_value(
                 .as_str()
                 .is_some_and(|str| enum_def.values.contains_key(str))
             {
-                field_error!("resolver returned {json_value}, expected enum {ty_name}")
+                if json_value.is_string() {
+                    field_error!("resolver returned a string that is not a value of enum {ty_name}")
+                }
+                field_error!("resolver returned {kind}, expected enum {ty_name}")
             }
         }
         ExtendedType::Scalar(_) => match ty_name.as_str() {
@@ -291,31 +311,31 @@ fn complete_leaf_value(
                 // We choose not to, to keep with Rust’s strong typing
                 if let Some(int) = json_value.as_i64() {
                     if i32::try_from(int).is_err() {
-                        field_error!("resolver returned {json_value} which overflows Int")
+                        field_error!("resolver returned an integer which overflows Int")
                     }
                 } else {
-                    field_error!("resolver returned {json_value}, expected Int")
+                    field_error!("resolver returned {kind}, expected Int")
                 }
             }
             "Float"
                 // https://spec.graphql.org/October2021/#sec-Float.Result-Coercion
                 if !json_value.is_f64() => {
-                    field_error!("resolver returned {json_value}, expected Float")
+                    field_error!("resolver returned {kind}, expected Float")
                 }
             "String"
                 // https://spec.graphql.org/October2021/#sec-String.Result-Coercion
                 if !json_value.is_string() => {
-                    field_error!("resolver returned {json_value}, expected String")
+                    field_error!("resolver returned {kind}, expected String")
                 }
             "Boolean"
                 // https://spec.graphql.org/October2021/#sec-Boolean.Result-Coercion
                 if !json_value.is_boolean() => {
-                    field_error!("resolver returned {json_value}, expected Boolean")
+                    field_error!("resolver returned {kind}, expected Boolean")
                 }
             "ID"
                 // https://spec.graphql.org/October2021/#sec-ID.Result-Coercion
                 if !(json_value.is_string() || json_value.is_i64()) => {
-                    field_error!("resolver returned {json_value}, expected ID")
+                    field_error!("resolver returned {kind}, expected ID")
                 }
             _ => {
                 // Custom scalar: accept any JSON value (including an array or object,
