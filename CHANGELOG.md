@@ -4,7 +4,7 @@ Changelog
 Version 0.4.11
 --------------
 
-To be released.
+Released on December 4, 2026.
 
 ### necrassrs
 
