@@ -56,9 +56,13 @@ pub struct ValidationOptions {
     ///
     /// The effective limit is `max(2048, physical_work * work_multiplier)`.
     /// A value of zero applies only the 2,048-work minimum.
-    /// Field-merging validation applies the same limit separately to the
-    /// steps spent comparing argument values of fields selected into one
-    /// response name; each pair of fields is compared once.
+    /// Field-merging validation applies the same limit separately to its own
+    /// work: the selections visited while merging the selection sets of fields
+    /// selected into one response name, and the steps spent comparing their
+    /// argument values. A fragment is expanded once for all parents that
+    /// select only the same fragment spreads; a parent that also selects fields
+    /// of its own expands it again, even when another parent selects the same
+    /// text. Each pair of fields is compared once.
     pub work_multiplier: usize,
     /// Maximum number of diagnostics reported for one document.
     ///
@@ -110,6 +114,21 @@ pub(crate) fn record_argument_comparison_work(work: usize) {
 #[cfg(test)]
 fn take_argument_comparison_work() -> usize {
     ARGUMENT_COMPARISON_WORK.with(|total| total.replace(0))
+}
+
+#[cfg(test)]
+thread_local! {
+    static COMMON_PARENT_PAIR_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_common_parent_pair_check() {
+    COMMON_PARENT_PAIR_CHECKS.with(|checks| checks.set(checks.get() + 1));
+}
+
+#[cfg(test)]
+fn take_common_parent_pair_checks() -> usize {
+    COMMON_PARENT_PAIR_CHECKS.with(|checks| checks.replace(0))
 }
 
 /// Wraps a [`Schema`] or [`ExecutableDocument`] to mark it
@@ -1557,6 +1576,7 @@ where
 #[cfg(test)]
 mod validation_work_regression {
     use super::take_argument_comparison_work;
+    use super::take_common_parent_pair_checks;
     use super::take_executable_validation_visits;
     use crate::validation::ValidationOptions;
     use crate::{ExecutableDocument, Schema};
@@ -1777,6 +1797,121 @@ mod validation_work_regression {
             options,
         )
         .unwrap();
+    }
+
+    const NESTED_SCHEMA: &str = "type Query { a: Int nested: Query }";
+
+    /// A fragment selecting `a` `fields` times, spread under `parents` parents. With
+    /// `own_field`, every parent also selects `a` itself, so no two parents merge the same
+    /// fields.
+    fn fragment_under_parents(fields: usize, parents: usize, own_field: bool) -> String {
+        let own = if own_field { "a " } else { "" };
+        let mut document = String::from("{");
+        for index in 0..parents {
+            document.push_str(&format!(" p{index}: nested {{ {own}...Shared }}"));
+        }
+        document.push_str(" } fragment Shared on Query {");
+        document.push_str(&" a".repeat(fields));
+        document.push_str(" }");
+        document
+    }
+
+    #[test]
+    fn fragment_expanded_under_many_parents_fails_closed() {
+        let schema = Schema::parse_and_validate(NESTED_SCHEMA, "schema.graphql").unwrap();
+        let (fields, parents) = (1000, 1000);
+        let document = fragment_under_parents(fields, parents, true);
+
+        take_executable_validation_visits();
+        let errors = ExecutableDocument::parse_and_validate(&schema, &document, "query.graphql")
+            .unwrap_err()
+            .errors;
+        let visits = take_executable_validation_visits();
+        assert!(
+            errors.to_string().contains("too much validation work"),
+            "{errors}"
+        );
+        assert_eq!(errors.len(), 1, "{errors}");
+        // Expanding the fragment for every parent would visit `fields * parents` selections.
+        let selections = fields + 3 * parents;
+        assert!(
+            visits <= 16 * selections,
+            "validation visited {visits} selections for {selections} selections in the document"
+        );
+
+        let options = ValidationOptions {
+            work_multiplier: 1000,
+            ..ValidationOptions::default()
+        };
+        ExecutableDocument::parse_and_validate_with_options(
+            &schema,
+            fragment_under_parents(100, 100, true),
+            "query.graphql",
+            options,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn fragment_expansion_is_shared_between_parents() {
+        let schema = Schema::parse_and_validate(NESTED_SCHEMA, "schema.graphql").unwrap();
+        let (fields, parents) = (1000, 1000);
+        let document = fragment_under_parents(fields, parents, false);
+
+        take_executable_validation_visits();
+        ExecutableDocument::parse_and_validate(&schema, &document, "query.graphql").unwrap();
+        let visits = take_executable_validation_visits();
+        let selections = fields + 2 * parents;
+        assert!(
+            visits <= 16 * selections,
+            "validation visited {visits} selections for {selections} selections in the document"
+        );
+    }
+
+    #[test]
+    fn shared_response_name_groups_are_checked_once() {
+        // `x` is selected from the interface and from every implementing type in a fragment
+        // spread under many parents, so each parent's merged fields contain the same group of
+        // `x` fields, copied into one group per implementing type.
+        let (abstract_fields, types, parents) = (40, 40, 40);
+        let mut sdl = String::from("interface I { x: Int } type Query { i: I nested: Query }");
+        for index in 0..types {
+            sdl.push_str(&format!(" type T{index} implements I {{ x: Int }}"));
+        }
+        let schema = Schema::parse_and_validate(&sdl, "schema.graphql").unwrap();
+        let mut document = String::from("{");
+        for index in 0..parents {
+            document.push_str(&format!(
+                " p{index}: nested {{ i {{ own{index}: x }} ...Shared }}"
+            ));
+        }
+        document.push_str(" } fragment Shared on Query { i {");
+        document.push_str(&" x".repeat(abstract_fields));
+        for index in 0..types {
+            document.push_str(&format!(" ... on T{index} {{ x }}"));
+        }
+        document.push_str(" } }");
+
+        let options = ValidationOptions {
+            work_multiplier: 1000,
+            ..ValidationOptions::default()
+        };
+        take_common_parent_pair_checks();
+        ExecutableDocument::parse_and_validate_with_options(
+            &schema,
+            document,
+            "query.graphql",
+            options,
+        )
+        .unwrap();
+        let checks = take_common_parent_pair_checks();
+        // Checking the group again for every parent would compare
+        // `parents * types * abstract_fields` pairs.
+        let group_pairs = types * (abstract_fields + 1);
+        assert!(
+            checks <= 2 * group_pairs + 8 * parents,
+            "compared {checks} field pairs; one check of the shared group compares {group_pairs}"
+        );
     }
 }
 
