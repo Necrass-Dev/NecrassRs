@@ -1497,11 +1497,19 @@ impl ArgumentWork {
 
     /// Charges `work` already done, up to the limit, even if it does not fit.
     fn consume(&self, work: usize) {
-        let _ = self
-            .used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                Some(used.saturating_add(work).min(self.limit).max(used))
-            });
+        let mut used = self.used.load(Ordering::Relaxed);
+        loop {
+            let charged = used.saturating_add(work).min(self.limit).max(used);
+            match self.used.compare_exchange_weak(
+                used,
+                charged,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(current) => used = current,
+            }
+        }
     }
 
     /// Whether `work` more values fit in the remaining budget, without charging them.
