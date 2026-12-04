@@ -40,8 +40,10 @@ pub(crate) fn validate_executable_document_with_options(
     options: ValidationOptions,
 ) {
     errors.limit_to(options.diagnostic_limit);
-    if validate_with_or_without_schema(errors, Some(schema), document, options) {
-        validate_with_schema(errors, schema, document);
+    if let Some(work_limit) =
+        validate_with_or_without_schema(errors, Some(schema), document, options)
+    {
+        validate_with_schema(errors, schema, document, work_limit);
     }
 }
 
@@ -58,34 +60,40 @@ fn validate_with_schema(
     errors: &mut DiagnosticList,
     schema: &Schema,
     document: &ExecutableDocument,
+    work_limit: usize,
 ) {
     let alloc = typed_arena::Arena::new();
-    let mut fields_in_set_can_merge = FieldsInSetCanMerge::new(&alloc, schema, document);
+    let mut fields_in_set_can_merge =
+        FieldsInSetCanMerge::new(&alloc, schema, document, work_limit);
     for operation in document.operations.iter() {
         crate::validation::operation::validate_subscription(document, operation, errors);
         fields_in_set_can_merge.validate_operation(operation, errors);
     }
 }
 
+/// Runs validation that does not depend on field merging.
+///
+/// Returns the validation work limit when validation may continue, or `None` after reporting
+/// an exceeded depth or work limit.
 pub(crate) fn validate_with_or_without_schema(
     errors: &mut DiagnosticList,
     schema: Option<&Schema>,
     document: &ExecutableDocument,
     options: ValidationOptions,
-) -> bool {
+) -> Option<usize> {
     if exceeds_selection_depth(document) {
         errors.push(None, Details::RecursionLimitError);
-        return false;
+        return None;
     }
-    if exceeds_validation_work(document, options) {
+    let Some(work_limit) = validation_work_limit(document, options) else {
         errors.push(None, Details::ValidationWorkLimitExceeded);
-        return false;
-    }
+        return None;
+    };
     let context = ExecutableValidationContext::new(schema);
     validate_operation_definitions(errors, document, &context);
     validate_fragments_used(errors, document);
     validate_defer(document, errors);
-    true
+    Some(work_limit)
 }
 
 /// Selection depth facts of one definition, collected without following fragment spreads.
@@ -255,7 +263,14 @@ fn exceeds_selection_depth(document: &ExecutableDocument) -> bool {
     })
 }
 
-fn exceeds_validation_work(document: &ExecutableDocument, options: ValidationOptions) -> bool {
+/// Returns the validation work limit, or `None` when traversing the operations with their
+/// fragments exceeds it.
+///
+/// Field merging applies the same limit separately to its argument comparisons.
+fn validation_work_limit(
+    document: &ExecutableDocument,
+    options: ValidationOptions,
+) -> Option<usize> {
     let mut pending: Vec<_> = document
         .operations
         .iter()
@@ -305,10 +320,10 @@ fn exceeds_validation_work(document: &ExecutableDocument, options: ValidationOpt
         )
         .unwrap_or(false);
         if !within_limit {
-            return true;
+            return None;
         }
     }
-    false
+    Some(limit)
 }
 
 fn selection_work(selection: &Selection) -> usize {

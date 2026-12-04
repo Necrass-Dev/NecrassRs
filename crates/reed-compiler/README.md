@@ -42,6 +42,11 @@ whose shared fragments multiply the work may be rejected. The default limit also
 applies to standalone validation. Applications can change the multiplier through
 [`ValidationOptions`][validation-options]; GraphQL requests cannot change it.
 
+Validation against a schema applies the same limit separately to field merging.
+There it counts the argument values compared between fields selected into one
+response name, comparing each pair of fields once, so a document whose many
+distinct field pairs repeat large arguments may also be rejected.
+
 [validation-options]: https://docs.rs/reed-compiler/latest/reed_compiler/validation/struct.ValidationOptions.html
 
 ## Getting started

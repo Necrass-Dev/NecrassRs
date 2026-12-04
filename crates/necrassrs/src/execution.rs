@@ -133,7 +133,9 @@ pub struct ExecutionOptions {
     /// Allowed repeated validation work relative to physical document work.
     ///
     /// Defaults to 8. Zero applies only the fixed 2,048-work minimum. Larger
-    /// values permit more repeated work from shared fragments before rejection.
+    /// values permit more repeated work from shared fragments, and from
+    /// comparing the arguments of fields that share a response name, before
+    /// rejection.
     /// This is controlled by the application, not by GraphQL request input.
     pub validation_work_multiplier: usize,
     /// Maximum number of lexical tokens parsed from a request document.
