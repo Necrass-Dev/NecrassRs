@@ -5,6 +5,8 @@ use crate::executable::Field;
 use crate::executable::Operation;
 use crate::parser::SourceMap;
 use crate::parser::SourceSpan;
+use crate::request::input_work;
+use crate::request::VariableCoercionLimits;
 use crate::resolvers::execution::ExecutionContext;
 use crate::resolvers::execution::LinkedPath;
 use crate::resolvers::execution::PropagateNull;
@@ -29,6 +31,68 @@ pub(crate) enum InputCoercionError {
         message: String,
         location: Option<SourceSpan>,
     },
+    /// Raised inside variable coercion and replaced by a `ValueError` naming the variable.
+    LimitExceeded(CoercionLimit),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CoercionLimit {
+    Depth,
+    Work,
+}
+
+impl CoercionLimit {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Depth => "input value is nested too deeply",
+            Self::Work => "input value exceeds the work limit",
+        }
+    }
+}
+
+/// Work and depth budget shared by every variable of one request.
+///
+/// Every coerced value node is charged when it is built, using the weights in
+/// [`input_work`], so the total charged for a value equals [`input_work::value`] of it.
+struct CoercionBudget {
+    limits: VariableCoercionLimits,
+    work: usize,
+}
+
+impl CoercionBudget {
+    fn charge(&mut self, work: usize) -> Result<(), InputCoercionError> {
+        match self.work.checked_add(work) {
+            Some(total) if total <= self.limits.work_limit => {
+                self.work = total;
+                Ok(())
+            }
+            _ => Err(InputCoercionError::LimitExceeded(CoercionLimit::Work)),
+        }
+    }
+
+    /// Charges an array or object nested inside `depth` enclosing arrays and objects.
+    fn enter_container(&mut self, depth: usize) -> Result<(), InputCoercionError> {
+        if depth >= self.limits.depth_limit {
+            return Err(InputCoercionError::LimitExceeded(CoercionLimit::Depth));
+        }
+        self.charge(input_work::CONTAINER)
+    }
+
+    /// Charges a scalar or enum value built by coercion.
+    fn leaf(&mut self, value: JsonValue) -> Result<JsonValue, InputCoercionError> {
+        self.charge(input_work::node(&value))?;
+        Ok(value)
+    }
+
+    /// Charges a value copied whole, such as a custom scalar value, nested inside
+    /// `depth` enclosing arrays and objects.
+    fn copied(&mut self, value: &JsonValue, depth: usize) -> Result<JsonValue, InputCoercionError> {
+        if depth.saturating_add(input_work::depth(value)) > self.limits.depth_limit {
+            return Err(InputCoercionError::LimitExceeded(CoercionLimit::Depth));
+        }
+        self.charge(input_work::value(value))?;
+        Ok(value.clone())
+    }
 }
 
 // Documented in `src/request.rs`
@@ -36,11 +100,33 @@ pub(crate) fn coerce_variable_values(
     schema: &Valid<Schema>,
     operation: &Operation,
     values: &JsonMap,
-    depth_limit: usize,
+    limits: VariableCoercionLimits,
 ) -> Result<Valid<JsonMap>, InputCoercionError> {
+    let depth_limit = limits.depth_limit;
+    let mut budget = CoercionBudget { limits, work: 0 };
     let mut coerced_values = JsonMap::new();
     for variable_def in &operation.variables {
         let name = variable_def.name.as_str();
+        let limit_error = |error| match error {
+            InputCoercionError::LimitExceeded(CoercionLimit::Depth) => {
+                InputCoercionError::ValueError {
+                    message: format!(
+                        "value of variable {name} is nested more than {depth_limit} levels deep"
+                    ),
+                    location: variable_def.location(),
+                }
+            }
+            InputCoercionError::LimitExceeded(CoercionLimit::Work) => {
+                InputCoercionError::ValueError {
+                    message: format!(
+                        "variable values exceed the work limit of {} at variable {name}",
+                        limits.work_limit
+                    ),
+                    location: variable_def.location(),
+                }
+            }
+            error => error,
+        };
         if let Some((key, value)) = values.get_key_value(name) {
             if exceeds_depth(value, depth_limit) {
                 return Err(InputCoercionError::ValueError {
@@ -56,7 +142,10 @@ pub(crate) fn coerce_variable_values(
                 &variable_def.ty,
                 value,
                 false,
-            )?;
+                &mut budget,
+                0,
+            )
+            .map_err(limit_error)?;
             coerced_values.insert(key.clone(), value);
         } else if let Some(default) = &variable_def.default_value {
             let value = graphql_value_to_json(
@@ -71,7 +160,10 @@ pub(crate) fn coerce_variable_values(
                 &variable_def.ty,
                 &value,
                 true,
-            )?;
+                &mut budget,
+                0,
+            )
+            .map_err(limit_error)?;
             coerced_values.insert(name, value);
         } else if variable_def.ty.is_non_null() {
             return Err(InputCoercionError::ValueError {
@@ -114,6 +206,8 @@ fn coerce_variable_value(
     ty: &Type,
     value: &JsonValue,
     is_default: bool,
+    budget: &mut CoercionBudget,
+    depth: usize,
 ) -> Result<JsonValue, InputCoercionError> {
     if value.is_null() {
         if ty.is_non_null() {
@@ -122,19 +216,30 @@ fn coerce_variable_value(
                 location: None,
             });
         } else {
-            return Ok(JsonValue::Null);
+            return budget.leaf(JsonValue::Null);
         }
     }
     let ty_name = match ty {
         Type::List(inner) | Type::NonNullList(inner) => {
             // https://spec.graphql.org/October2021/#sec-List.Input-Coercion
+            budget.enter_container(depth)?;
             return value
                 .as_array()
                 .map(Vec::as_slice)
                 // If not an array, treat the value as an array of size one:
                 .unwrap_or(std::slice::from_ref(value))
                 .iter()
-                .map(|item| coerce_variable_value(schema, description, inner, item, is_default))
+                .map(|item| {
+                    coerce_variable_value(
+                        schema,
+                        description,
+                        inner,
+                        item,
+                        is_default,
+                        budget,
+                        depth + 1,
+                    )
+                })
                 .collect();
         }
         Type::Named(ty_name) | Type::NonNullNamed(ty_name) => ty_name,
@@ -154,7 +259,7 @@ fn coerce_variable_value(
         }
         // Default literals have already passed schema/document validation. Preserve
         // their scalar representation instead of imposing JSON variable limits.
-        ExtendedType::Scalar(_) if is_default => return Ok(value.clone()),
+        ExtendedType::Scalar(_) if is_default => return budget.copied(value, depth),
         ExtendedType::Scalar(_) => match ty_name.as_str() {
             "Int" => {
                 // https://spec.graphql.org/October2021/#sec-Int.Input-Coercion
@@ -169,7 +274,7 @@ fn coerce_variable_value(
                         .map(|number| number as i64)
                 });
                 if let Some(integer) = integer.filter(|integer| i32::try_from(*integer).is_ok()) {
-                    return Ok(JsonValue::from(integer));
+                    return budget.leaf(JsonValue::from(integer));
                 }
             }
             "Float" => {
@@ -179,41 +284,41 @@ fn coerce_variable_value(
                         .as_f64()
                         .is_some_and(|f| f.abs() < MAX_SAFE_INT as f64)
                 {
-                    return Ok(value.clone());
+                    return budget.leaf(value.clone());
                 }
             }
             "String" => {
                 // https://spec.graphql.org/October2021/#sec-String.Input-Coercion
                 if value.is_string() {
-                    return Ok(value.clone());
+                    return budget.leaf(value.clone());
                 }
             }
             "Boolean" => {
                 // https://spec.graphql.org/October2021/#sec-Boolean.Input-Coercion
                 if value.is_boolean() {
-                    return Ok(value.clone());
+                    return budget.leaf(value.clone());
                 }
             }
             "ID" => {
                 // https://spec.graphql.org/October2021/#sec-ID.Input-Coercion
                 if value.is_string() || value.is_i64() || value.is_u64() {
-                    return Ok(value.clone());
+                    return budget.leaf(value.clone());
                 }
                 if let Some(number) = value.as_f64().filter(|number| number.fract() == 0.0) {
-                    return Ok(JsonValue::from(format!("{number:.0}")));
+                    return budget.leaf(JsonValue::from(format!("{number:.0}")));
                 }
             }
             _ => {
                 // Custom scalar
                 // TODO: have a hook for coercion of custom scalars?
-                return Ok(value.clone());
+                return budget.copied(value, depth);
             }
         },
         ExtendedType::Enum(ty_def) => {
             // https://spec.graphql.org/October2021/#sec-Enums.Input-Coercion
             if let Some(str) = value.as_str() {
                 if ty_def.values.keys().any(|value_name| value_name == str) {
-                    return Ok(value.clone());
+                    return budget.leaf(value.clone());
                 }
             }
         }
@@ -241,6 +346,7 @@ fn coerce_variable_value(
                         location: None,
                     });
                 }
+                budget.enter_container(depth)?;
                 // Coerce each supplied value once into a new object. Placeholders keep the
                 // supplied key order; copying the whole object here would copy every
                 // descendant again at each level of a recursive input type.
@@ -250,15 +356,19 @@ fn coerce_variable_value(
                     .collect();
                 for (field_name, field_def) in &ty_def.fields {
                     if let Some(field_value) = object.get(field_name.as_str()) {
+                        budget.charge(input_work::OBJECT_FIELD)?;
                         let value = coerce_variable_value(
                             schema,
                             &format_args!("input field {ty_name}.{field_name}"),
                             &field_def.ty,
                             field_value,
                             is_default,
+                            budget,
+                            depth + 1,
                         )?;
                         coerced.insert(field_name.as_str(), value);
                     } else if let Some(default) = &field_def.default_value {
+                        budget.charge(input_work::OBJECT_FIELD)?;
                         let default = graphql_value_to_json(
                             schema,
                             &field_def.ty,
@@ -271,6 +381,8 @@ fn coerce_variable_value(
                             &field_def.ty,
                             &default,
                             true,
+                            budget,
+                            depth + 1,
                         )?;
                         coerced.insert(field_name.as_str(), default);
                     } else if field_def.ty.is_non_null() {
@@ -598,6 +710,9 @@ impl InputCoercionError {
             Self::ValueError { message, location } => {
                 GraphQLError::field_error(message, path, location, sources)
             }
+            Self::LimitExceeded(limit) => {
+                GraphQLError::field_error(limit.message(), path, None, sources)
+            }
         }
     }
 }
@@ -639,7 +754,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
-            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
+            VariableCoercionLimits::default(),
         )
         .unwrap();
     }
@@ -654,7 +769,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
-            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
+            VariableCoercionLimits::default(),
         )
         .unwrap();
     }
@@ -669,7 +784,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
-            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
+            VariableCoercionLimits::default(),
         )
         .unwrap_err();
     }
@@ -684,7 +799,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
-            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
+            VariableCoercionLimits::default(),
         )
         .unwrap_err();
     }
@@ -699,7 +814,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
-            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
+            VariableCoercionLimits::default(),
         )
         .unwrap_err();
     }
@@ -714,7 +829,7 @@ mod tests {
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
-            crate::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
+            VariableCoercionLimits::default(),
         )
         .unwrap_err();
     }
@@ -755,8 +870,20 @@ mod tests {
         let (schema, doc) = recursive_input();
         let operation = doc.operations.anonymous.as_ref().unwrap();
 
-        coerce_variable_values(&schema, operation, &chain(4), 4).unwrap();
-        let error = coerce_variable_values(&schema, operation, &chain(5), 4).unwrap_err();
+        coerce_variable_values(
+            &schema,
+            operation,
+            &chain(4),
+            VariableCoercionLimits::default().depth_limit(4),
+        )
+        .unwrap();
+        let error = coerce_variable_values(
+            &schema,
+            operation,
+            &chain(5),
+            VariableCoercionLimits::default().depth_limit(4),
+        )
+        .unwrap_err();
         let InputCoercionError::ValueError { message, location } = error else {
             panic!("expected a value error, got {error:?}");
         };
@@ -774,7 +901,19 @@ mod tests {
         let variables = serde_json_bytes::json!({ "node": { "payload": [[[1]]] } });
         let variables = variables.as_object().unwrap();
 
-        coerce_variable_values(&schema, operation, variables, 4).unwrap();
-        coerce_variable_values(&schema, operation, variables, 3).unwrap_err();
+        coerce_variable_values(
+            &schema,
+            operation,
+            variables,
+            VariableCoercionLimits::default().depth_limit(4),
+        )
+        .unwrap();
+        coerce_variable_values(
+            &schema,
+            operation,
+            variables,
+            VariableCoercionLimits::default().depth_limit(3),
+        )
+        .unwrap_err();
     }
 }

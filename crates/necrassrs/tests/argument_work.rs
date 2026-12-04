@@ -114,14 +114,17 @@ fn options(argument_work_limit: usize) -> ExecutionOptions {
     }
 }
 
-/// A three-item list variable: seven argument work per use (four value nodes
-/// plus one byte for each string).
+/// A three-item list variable.
 fn list_variable() -> JsonMap {
     serde_json::from_value(json!({ "v": ["a", "b", "c"] })).unwrap()
 }
 
+/// Argument work of one use of [`list_variable`]: 320 for the list plus 256
+/// and one string byte for each item.
+const ONE_USE: usize = 320 + 3 * (256 + 1);
+
 /// Argument work admitting two uses of [`list_variable`] but not three.
-const TWO_USES: usize = 14;
+const TWO_USES: usize = 2 * ONE_USE;
 
 fn execute(
     dispatcher: &TestDispatcher,
@@ -231,12 +234,12 @@ fn default_limit_bounds_list_item_amplification() {
         ExecutionOptions::default(),
     );
 
-    // Each call passes 200,001 value nodes and 488,890 string bytes, so the
-    // default limit of 4,000,000 admits six calls.
-    assert_eq!(dispatcher.calls(), 6);
+    // Each call passes a list of 100,000 strings with 488,890 bytes in total,
+    // 26,089,210 units of work, so the default limit of 64 MiB admits two calls.
+    assert_eq!(dispatcher.calls(), 2);
     let errors = response["errors"].as_array().unwrap();
-    assert_eq!(errors.len(), 10_000 - 6);
-    assert_eq!(errors[0]["path"], json!(["items", 6, "f"]));
+    assert_eq!(errors.len(), 10_000 - 2);
+    assert_eq!(errors[0]["path"], json!(["items", 2, "f"]));
 }
 
 #[test]
@@ -254,11 +257,11 @@ fn string_bytes_are_charged() {
         ExecutionOptions::default(),
     );
 
-    // Each call passes 2 value nodes and 1 MiB of string bytes, so the default
-    // limit of 4,000,000 admits three calls.
-    assert_eq!(dispatcher.calls(), 3);
+    // Each call passes a list and a string of 1 MiB, 1,049,152 units of work,
+    // so the default limit of 64 MiB admits 63 calls.
+    assert_eq!(dispatcher.calls(), 63);
     let errors = response["errors"].as_array().unwrap();
-    assert_eq!(errors.len(), 1_000 - 3);
+    assert_eq!(errors.len(), 1_000 - 63);
     assert!(
         errors[0]["message"]
             .as_str()
@@ -348,8 +351,8 @@ fn rejected_aliases_do_not_copy_their_variables() {
             ExecutionOptions::default(),
         );
         let elapsed = start.elapsed();
-        assert_eq!(dispatcher.calls(), 6);
-        assert_eq!(response["errors"].as_array().unwrap().len(), aliases - 6);
+        assert_eq!(dispatcher.calls(), 2);
+        assert_eq!(response["errors"].as_array().unwrap().len(), aliases - 2);
         elapsed
     };
 

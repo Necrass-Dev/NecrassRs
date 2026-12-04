@@ -5,8 +5,12 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use reed_compiler::request::{
+    coerce_variable_values, coerce_variable_values_with_limits, input_work, VariableCoercionLimits,
+};
 use reed_compiler::response::{serde_json_bytes::json, JsonMap, JsonValue};
-use reed_compiler::{request::coerce_variable_values, ExecutableDocument, Schema};
+use reed_compiler::validation::Valid;
+use reed_compiler::{ExecutableDocument, Schema};
 
 struct CountingAllocator;
 
@@ -141,4 +145,145 @@ fn input_object_coercion_reports_fields_in_schema_order() {
         "unexpected error: {}",
         error.message()
     );
+}
+
+/// Input types `T0` to `T{levels - 1}`, each with two fields whose default value is
+/// `{}`, so `{}` for `T0` coerces to `2^levels` objects.
+fn branching_defaults(levels: usize) -> String {
+    let mut sdl = String::from("type Query { f(x: T0): Int } input Leaf { value: String }");
+    for level in 0..levels {
+        let next = if level + 1 == levels {
+            "Leaf".to_owned()
+        } else {
+            format!("T{}", level + 1)
+        };
+        sdl.push_str(&format!(
+            " input T{level} {{ a: {next} = {{}} b: {next} = {{}} }}"
+        ));
+    }
+    sdl
+}
+
+/// Input types `T0` to `T{levels - 1}`, each with one field whose default value is
+/// `{}`, so `{}` for `T0` coerces to `levels + 1` nested objects.
+fn linear_defaults(levels: usize) -> String {
+    let mut sdl = String::from("type Query { f(x: T0): Int } input Leaf { value: String }");
+    for level in 0..levels {
+        let next = if level + 1 == levels {
+            "Leaf".to_owned()
+        } else {
+            format!("T{}", level + 1)
+        };
+        sdl.push_str(&format!(" input T{level} {{ a: {next} = {{}} }}"));
+    }
+    sdl
+}
+
+fn coerce_with_limits(
+    sdl: &str,
+    query: &str,
+    variables: JsonValue,
+    limits: VariableCoercionLimits,
+) -> (usize, Result<Valid<JsonMap>, String>) {
+    let schema = Schema::parse_and_validate(sdl, "schema.graphql").unwrap();
+    let document = ExecutableDocument::parse_and_validate(&schema, query, "query.graphql").unwrap();
+    let operation = document.operations.get(None).unwrap();
+    let variables = variables.as_object().unwrap().clone();
+    allocated_by(|| {
+        coerce_variable_values_with_limits(&schema, operation, &variables, limits)
+            .map_err(|error| error.message().to_string())
+    })
+}
+
+#[test]
+fn branching_defaults_stop_at_the_work_limit() {
+    let work_limit = 1 << 20;
+    let (allocated, result) = coerce_with_limits(
+        &branching_defaults(24),
+        "query($v: T0) { f(x: $v) }",
+        json!({ "v": {} }),
+        VariableCoercionLimits::default().work_limit(work_limit),
+    );
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        format!("variable values exceed the work limit of {work_limit} at variable v")
+    );
+    // Filling all 2^25 objects would allocate gigabytes.
+    assert!(
+        allocated < 2 * work_limit,
+        "allocated {allocated} bytes for a work limit of {work_limit}"
+    );
+}
+
+#[test]
+fn variable_definition_defaults_are_limited() {
+    let (_, result) = coerce_with_limits(
+        &branching_defaults(24),
+        "query($v: T0 = {}) { f(x: $v) }",
+        json!({}),
+        VariableCoercionLimits::default().work_limit(1 << 20),
+    );
+    assert!(result.unwrap_err().contains("work limit"));
+}
+
+#[test]
+fn defaults_count_toward_the_depth_limit() {
+    let coerce = |levels: usize, depth_limit: usize| {
+        coerce_with_limits(
+            &linear_defaults(levels),
+            "query($v: T0) { f(x: $v) }",
+            json!({ "v": {} }),
+            VariableCoercionLimits::default().depth_limit(depth_limit),
+        )
+        .1
+    };
+
+    // `levels` input objects plus the innermost `Leaf` object.
+    let coerced = coerce(4, 5).unwrap();
+    assert_eq!(coerced["v"], json!({ "a": { "a": { "a": { "a": {} } } } }));
+    assert_eq!(
+        coerce(5, 5).unwrap_err(),
+        "value of variable v is nested more than 5 levels deep"
+    );
+    // A chain far deeper than the call stack allows stops at the default limit.
+    assert_eq!(
+        coerce(4096, 128).unwrap_err(),
+        "value of variable v is nested more than 128 levels deep"
+    );
+}
+
+#[test]
+fn work_limit_admits_exactly_the_work_of_the_coerced_values() {
+    let sdl = r#"
+        scalar JSON
+        enum Color { RED }
+        input Leaf { s: String = "abc" n: Int = 1 c: Color = RED j: JSON = { k: [1] } }
+        input Root { leaf: Leaf = {} list: [Leaf] = [{}, { s: "z" }] id: ID }
+        type Query { f(x: Root): Int }
+    "#;
+    let query = "query($v: Root) { f(x: $v) }";
+    let variables = json!({ "v": { "id": 7.0, "list": [{ "s": null }] } });
+    let (_, coerced) = coerce_with_limits(
+        sdl,
+        query,
+        variables.clone(),
+        VariableCoercionLimits::default(),
+    );
+    let work = input_work::value(&coerced.unwrap()["v"]);
+
+    let (_, exact) = coerce_with_limits(
+        sdl,
+        query,
+        variables.clone(),
+        VariableCoercionLimits::default().work_limit(work),
+    );
+    exact.unwrap();
+    let (_, short) = coerce_with_limits(
+        sdl,
+        query,
+        variables,
+        VariableCoercionLimits::default().work_limit(work - 1),
+    );
+    assert!(short.unwrap_err().contains("work limit"));
 }

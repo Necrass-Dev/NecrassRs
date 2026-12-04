@@ -2,7 +2,7 @@ use reed_compiler::{
     ExecutableDocument, Node,
     ast::{Definition, Document, OperationType},
     executable::Operation,
-    request::coerce_variable_values_with_depth_limit,
+    request::{VariableCoercionLimits, coerce_variable_values_with_limits},
     response::{GraphQLError, JsonMap},
     validation::{Valid, ValidationOptions},
 };
@@ -120,8 +120,7 @@ pub(crate) fn prepare_request(
     let options = crate::ExecutionOptions::default();
     let ast = parse_request(request, options.token_limit, options.request_error_limit)?;
     let operation = validate_request(schema, request, ast, ValidationOptions::default())?;
-    let mut prepared =
-        coerce_request_variables(schema, request, operation, options.variable_depth_limit)?;
+    let mut prepared = coerce_request_variables(schema, request, operation, &options)?;
     crate::execution::prepare_variable_literals(schema, &mut prepared, |_, _, _, _| Ok(()))
         .map_err(|error| RequestError::from(vec![*error]))?;
     Ok(prepared)
@@ -174,19 +173,28 @@ pub(crate) fn validate_request(
     })
 }
 
+/// Coerces the request's variables and creates the request's argument work
+/// budget from the same limits.
 pub(crate) fn coerce_request_variables(
     schema: &Valid<reed_compiler::Schema>,
     request: &Request,
     prepared: PreparedOperation,
-    variable_depth_limit: usize,
+    options: &crate::ExecutionOptions,
 ) -> Result<PreparedRequest, RequestError> {
-    let variables = coerce_variable_values_with_depth_limit(
+    let variables = coerce_variable_values_with_limits(
         schema,
         &prepared.operation,
         &request.variables,
-        variable_depth_limit,
+        VariableCoercionLimits::default()
+            .depth_limit(options.variable_depth_limit)
+            .work_limit(options.argument_work_limit),
     )
     .map_err(|error| vec![error.to_graphql_error(&prepared.document.sources)])?;
+    let argument_work = crate::execution::ArgumentWork::new(
+        options.argument_work_limit,
+        options.variable_depth_limit,
+        &variables,
+    );
 
     Ok(PreparedRequest {
         document: prepared.document,
@@ -194,7 +202,7 @@ pub(crate) fn coerce_request_variables(
         provided_variables: request.variables.clone(),
         variables,
         variable_literals: Default::default(),
-        argument_work: Default::default(),
+        argument_work,
         execution_budget: Default::default(),
     })
 }
