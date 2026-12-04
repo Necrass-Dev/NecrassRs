@@ -19,6 +19,7 @@ use reed_compiler::{
     executable::{Field, Selection},
     introspection,
     parser::SourceSpan,
+    request::input_work,
     response::{GraphQLError, JsonMap, JsonValue, ResponseDataPathSegment},
     schema::{ExtendedType, FieldDefinition, ObjectType},
     validation::{Valid, ValidationOptions},
@@ -118,7 +119,7 @@ pub trait Dispatcher<C> {
 ///
 /// [`Default`] enables introspection, disables scalar tracing, sets the
 /// validation-work multiplier to 8, the token limit to 15,000, the request
-/// error limit to 100, the argument work limit to 4,000,000, the field and list
+/// error limit to 100, the argument work limit to 64 MiB, the field and list
 /// item limits to 50,000 each, the introspection node limit to 100,000, and the
 /// variable depth limit to 128. The multiplier is applied to the number of
 /// selection, directive, argument, and nested-value nodes physically present in
@@ -166,16 +167,25 @@ pub struct ExecutionOptions {
     pub introspection_list_depth_limit: usize,
     /// Maximum argument work passed to resolvers for one response.
     ///
-    /// Defaults to 4,000,000. Every resolver call adds the size of its coerced
-    /// arguments, counting each null, scalar, enum, list, and input object value
-    /// once, including list items and input object fields, plus the length in
-    /// bytes of each string value. A call is charged
-    /// again when aliases or list items repeat it, because each call receives
-    /// its own arguments. A field whose arguments would exceed the limit is not
-    /// resolved and produces a field error; for a subscription root field, the
-    /// subscription fails with a request error instead. Each subscription event
-    /// starts with a new budget. Zero allows only fields without argument values.
-    /// This is controlled by the application, not by GraphQL request input.
+    /// Defaults to 67,108,864 (64 MiB). Work approximates the bytes that coerced
+    /// argument values occupy while they are built and passed: every null,
+    /// scalar, or enum value costs 256, every list or input object costs 320,
+    /// every input object field adds 32, and every string adds its length in
+    /// bytes. Input object fields filled in from default values count like
+    /// provided ones. Every resolver call adds the work of its coerced
+    /// arguments. A call is charged again when aliases or list items repeat
+    /// it, because each call receives its own arguments. A field whose
+    /// arguments would exceed the limit is not resolved and produces a field
+    /// error; for a subscription root field, the subscription fails with a
+    /// request error instead. Coercion stops as soon as the limit would be
+    /// exceeded. Work done coercing arguments that then fail, whether by
+    /// exceeding the limit or for another reason, stays charged, so repeating
+    /// such a field under aliases cannot repeat the work without bound. The
+    /// coerced variable values of a request are limited to
+    /// the same amount, and exceeding it is a request error. Each subscription
+    /// event starts with a new budget. Zero allows only fields without
+    /// argument values. This is controlled by the application, not by GraphQL
+    /// request input.
     pub argument_work_limit: usize,
     /// Maximum number of fields executed for one response.
     ///
@@ -209,18 +219,22 @@ pub struct ExecutionOptions {
     /// with a request error. This is controlled by the application, not by
     /// GraphQL request input.
     pub introspection_node_limit: usize,
-    /// Maximum nesting depth of each provided variable value.
+    /// Maximum nesting depth of each coerced variable and argument value.
     ///
     /// Defaults to 128, matching the default recursion limit of `serde_json`,
-    /// so variables parsed from a JSON request body by the maintained adapters
-    /// are never rejected. Each array or object in a value counts one level,
-    /// including those inside custom scalar values; scalars and null count none.
-    /// A deeper value is rejected as a request error before it is coerced or
-    /// any resolver runs. Zero admits only scalar and null variable values.
-    /// Raising the limit lets applications that build variables in memory pass
-    /// deeper values, which costs call stack during coercion and argument
-    /// conversion. This is controlled by the application, not by GraphQL
-    /// request input.
+    /// so the maintained adapters never parse a provided variable deeper than
+    /// the default. A shallow variable can still exceed it once input object
+    /// defaults are filled in. Each array or object in a value counts one level,
+    /// including those inside custom scalar values and those filled in from
+    /// input object default values; scalars and null count none. A deeper
+    /// variable value is rejected as a request error before any resolver runs.
+    /// A deeper argument value, including a variable nested inside an argument
+    /// literal, produces a field error, or a request error for a subscription
+    /// root field. Coercion stops as soon as a value would nest deeper. Zero
+    /// admits only scalar and null values. Raising the limit lets applications
+    /// that build variables in memory pass deeper values, which costs call
+    /// stack during coercion and argument conversion. This is controlled by the
+    /// application, not by GraphQL request input.
     pub variable_depth_limit: usize,
 }
 
@@ -243,7 +257,7 @@ impl Default for ExecutionOptions {
     }
 }
 
-const DEFAULT_ARGUMENT_WORK_LIMIT: usize = 4_000_000;
+const DEFAULT_ARGUMENT_WORK_LIMIT: usize = 64 << 20;
 const DEFAULT_FIELD_LIMIT: usize = 50_000;
 const DEFAULT_LIST_ITEM_LIMIT: usize = 50_000;
 
@@ -497,12 +511,9 @@ where
     let coerce = operation_span.in_scope(|| Span::phase("necrassrs.coerce_variables"));
     operation_span.in_scope(|| {
         request_phase(&coerce, || {
-            let mut prepared =
-                coerce_request_variables(schema, request, operation, options.variable_depth_limit)?;
+            let mut prepared = coerce_request_variables(schema, request, operation, &options)?;
             validate_custom_scalar_variables::<C, D>(schema, &mut prepared, dispatcher)
                 .map_err(|error| RequestError::from(vec![*error]))?;
-            prepared.argument_work =
-                ArgumentWork::new(options.argument_work_limit, &prepared.variables);
             prepared.execution_budget = ExecutionBudget::new(options);
             Ok(prepared)
         })
@@ -1068,12 +1079,13 @@ pub(crate) fn prepare_variable_literals(
     ) -> Result<(), Box<GraphQLError>>,
 ) -> Result<(), Box<GraphQLError>> {
     let mut literals = std::collections::HashMap::with_capacity(prepared.operation.variables.len());
+    let mut budget = InputBudget::new(&prepared.argument_work, prepared.argument_work.limit);
     for definition in &prepared.operation.variables {
         let Some(value) = prepared.variables.get(definition.name.as_str()) else {
             continue;
         };
 
-        let literal = variable_literal(schema, prepared, definition, value, &[])?;
+        let literal = variable_literal(schema, prepared, definition, value, &mut budget)?;
         inspect(prepared, definition, value, &literal)?;
         literals.entry(definition.name.clone()).or_insert(literal);
     }
@@ -1426,29 +1438,48 @@ type CachedArguments = Result<(Arc<CoercedArguments>, usize), Box<GraphQLError>>
 /// reference are checked against the remaining budget. Coerced arguments contain
 /// those variable values unchanged, so their size is a lower bound and a field
 /// that cannot fit is rejected without copying them.
+///
+/// Coercion itself charges every value node as it is built (see [`InputBudget`]),
+/// so input object defaults that expand a small literal into a large value stop
+/// at the remaining budget. A coercion that fails, including by running out of
+/// budget, still charges the work it did before failing: aliases are separate
+/// field nodes that do not share cache entries, and charging nothing would let
+/// each of them repeat the abandoned work.
 #[derive(Debug)]
 pub(crate) struct ArgumentWork {
     limit: usize,
+    depth_limit: usize,
     used: AtomicUsize,
     variable_sizes: HashMap<Name, usize>,
+    variable_depths: HashMap<Name, usize>,
     cache: Mutex<HashMap<(usize, usize), CachedArguments>>,
     empty: Arc<CoercedArguments>,
 }
 
 impl Default for ArgumentWork {
     fn default() -> Self {
-        Self::new(DEFAULT_ARGUMENT_WORK_LIMIT, &JsonMap::new())
+        Self::new(
+            DEFAULT_ARGUMENT_WORK_LIMIT,
+            reed_compiler::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
+            &JsonMap::new(),
+        )
     }
 }
 
 impl ArgumentWork {
-    pub(crate) fn new(limit: usize, variables: &JsonMap) -> Self {
+    pub(crate) fn new(limit: usize, depth_limit: usize, variables: &JsonMap) -> Self {
+        let name = |name: &str| Name::new_unchecked(name);
         Self {
             limit,
+            depth_limit,
             used: AtomicUsize::new(0),
             variable_sizes: variables
                 .iter()
-                .map(|(name, value)| (Name::new_unchecked(name.as_str()), json_value_size(value)))
+                .map(|(key, value)| (name(key.as_str()), input_work::value(value)))
+                .collect(),
+            variable_depths: variables
+                .iter()
+                .map(|(key, value)| (name(key.as_str()), input_work::depth(value)))
                 .collect(),
             cache: Mutex::default(),
             empty: Arc::default(),
@@ -1457,6 +1488,28 @@ impl ArgumentWork {
 
     fn reset_usage(&self) {
         self.used.store(0, Ordering::Relaxed);
+    }
+
+    /// Work left in the budget.
+    fn available(&self) -> usize {
+        self.limit.saturating_sub(self.used.load(Ordering::Relaxed))
+    }
+
+    /// Charges `work` already done, up to the limit, even if it does not fit.
+    fn consume(&self, work: usize) {
+        let mut used = self.used.load(Ordering::Relaxed);
+        loop {
+            let charged = used.saturating_add(work).min(self.limit).max(used);
+            match self.used.compare_exchange_weak(
+                used,
+                charged,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(current) => used = current,
+            }
+        }
     }
 
     /// Whether `work` more values fit in the remaining budget, without charging them.
@@ -1538,14 +1591,22 @@ fn field_arguments(
             if !work.fits(minimum) {
                 return Err(argument_work_limit_error(prepared, path, field, work.limit));
             }
-            match coerce_argument_values(schema, prepared, path, field, field_definition) {
-                Ok(arguments) => {
-                    let size = arguments.values.values().fold(0usize, |size, value| {
-                        size.saturating_add(json_value_size(value))
-                    });
-                    (Arc::new(arguments), size, false)
+            let mut budget = InputBudget::new(work, work.available());
+            match coerce_argument_values(
+                schema,
+                prepared,
+                path,
+                field,
+                field_definition,
+                &mut budget,
+            ) {
+                Ok(arguments) => (Arc::new(arguments), budget.used, false),
+                Err(_) if budget.exceeded => {
+                    work.consume(budget.used);
+                    return Err(argument_work_limit_error(prepared, path, field, work.limit));
                 }
                 Err(error) => {
+                    work.consume(budget.used);
                     work.cache().insert(key, Err(error.clone()));
                     return Err(error);
                 }
@@ -1579,24 +1640,108 @@ fn argument_work_limit_error(
     )
 }
 
-/// Measures the work of passing `value` to a resolver.
+/// Work and depth budget for one coercion of argument or variable literal values.
 ///
-/// Every value node counts once, including nested list items and object fields.
-/// Strings additionally count their length in bytes, so one large string costs
-/// as much as the memory that each copy of it occupies.
-fn json_value_size(value: &JsonValue) -> usize {
-    let mut size = 0usize;
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        size = size.saturating_add(1);
-        match value {
-            JsonValue::Array(items) => pending.extend(items),
-            JsonValue::Object(fields) => pending.extend(fields.values()),
-            JsonValue::String(string) => size = size.saturating_add(string.as_str().len()),
-            _ => {}
+/// Every value node is charged as it is built, with the weights Reed uses for
+/// variable coercion, so `used` equals `input_work::value` of the coerced
+/// values. Coercion stops at the first node that does not fit in `available`
+/// or nests deeper than the depth limit.
+struct InputBudget<'a> {
+    work: &'a ArgumentWork,
+    available: usize,
+    used: usize,
+    /// Set when coercion stopped because `available` ran out.
+    exceeded: bool,
+}
+
+impl<'a> InputBudget<'a> {
+    fn new(work: &'a ArgumentWork, available: usize) -> Self {
+        Self {
+            work,
+            available,
+            used: 0,
+            exceeded: false,
         }
     }
-    size
+
+    fn charge(
+        &mut self,
+        prepared: &PreparedRequest,
+        path: &[ResponseDataPathSegment],
+        location: Option<SourceSpan>,
+        work: usize,
+    ) -> Result<(), Box<GraphQLError>> {
+        match self.used.checked_add(work) {
+            Some(used) if used <= self.available => {
+                self.used = used;
+                Ok(())
+            }
+            _ => {
+                self.exceeded = true;
+                Err(new_execution_error(
+                    prepared,
+                    path,
+                    format!(
+                        "Argument work limit exceeded: input values would need more than {} units of argument work.",
+                        self.work.limit
+                    ),
+                    location,
+                ))
+            }
+        }
+    }
+
+    /// Fails if a value nesting `levels` arrays and objects, inside `depth`
+    /// enclosing ones, would exceed the depth limit.
+    fn check_depth(
+        &self,
+        prepared: &PreparedRequest,
+        path: &[ResponseDataPathSegment],
+        location: Option<SourceSpan>,
+        depth: usize,
+        levels: usize,
+    ) -> Result<(), Box<GraphQLError>> {
+        if depth.saturating_add(levels) <= self.work.depth_limit {
+            return Ok(());
+        }
+        Err(new_execution_error(
+            prepared,
+            path,
+            format!(
+                "input value is nested more than {} levels deep",
+                self.work.depth_limit
+            ),
+            location,
+        ))
+    }
+
+    /// Charges an array or object inside `depth` enclosing arrays and objects.
+    fn enter_container(
+        &mut self,
+        prepared: &PreparedRequest,
+        path: &[ResponseDataPathSegment],
+        location: Option<SourceSpan>,
+        depth: usize,
+    ) -> Result<(), Box<GraphQLError>> {
+        self.check_depth(prepared, path, location, depth, 1)?;
+        self.charge(prepared, path, location, input_work::CONTAINER)
+    }
+
+    /// Charges a coerced variable value copied into an argument inside `depth`
+    /// enclosing arrays and objects.
+    fn variable(
+        &mut self,
+        prepared: &PreparedRequest,
+        path: &[ResponseDataPathSegment],
+        location: Option<SourceSpan>,
+        name: &str,
+        depth: usize,
+    ) -> Result<(), Box<GraphQLError>> {
+        let levels = self.work.variable_depths.get(name).copied().unwrap_or(0);
+        self.check_depth(prepared, path, location, depth, levels)?;
+        let size = self.work.variable_sizes.get(name).copied().unwrap_or(0);
+        self.charge(prepared, path, location, size)
+    }
 }
 
 fn coerce_argument_values(
@@ -1605,6 +1750,7 @@ fn coerce_argument_values(
     path: &[ResponseDataPathSegment],
     field: &Field,
     field_definition: &FieldDefinition,
+    budget: &mut InputBudget<'_>,
 ) -> Result<CoercedArguments, Box<GraphQLError>> {
     field_definition.arguments.iter().try_fold(
         CoercedArguments::default(),
@@ -1638,6 +1784,13 @@ fn coerce_argument_values(
                         ));
                     }
                     Some(variable_value) => {
+                        budget.variable(
+                            prepared,
+                            path,
+                            argument_value.location(),
+                            variable_name,
+                            0,
+                        )?;
                         let literal = prepared
                             .variable_literals
                             .get(variable_name)
@@ -1652,6 +1805,8 @@ fn coerce_argument_values(
                                 path,
                                 &definition.ty,
                                 default_value,
+                                budget,
+                                0,
                             )?;
                             (value, literal.as_ref().clone())
                         }
@@ -1670,8 +1825,15 @@ fn coerce_argument_values(
                     },
                 }
             } else {
-                let (value, literal) =
-                    coerce_input_value(schema, prepared, path, &definition.ty, argument_value)?;
+                let (value, literal) = coerce_input_value(
+                    schema,
+                    prepared,
+                    path,
+                    &definition.ty,
+                    argument_value,
+                    budget,
+                    0,
+                )?;
                 (value, literal.as_ref().clone())
             };
 
@@ -1695,12 +1857,19 @@ fn first_object_fields(fields: &[(Name, Node<Value>)]) -> HashMap<&str, &Node<Va
     indexed
 }
 
+/// Coerces a GraphQL literal and returns the value with its literal form.
+///
+/// `depth` counts the arrays and objects enclosing `value` in the argument.
+/// Input object fields missing from a literal are filled from their default
+/// values, recursively, and every node built is charged to `budget`.
 fn coerce_input_value(
     schema: &Valid<Schema>,
     prepared: &PreparedRequest,
     path: &[ResponseDataPathSegment],
     ty: &Type,
     value: &Node<Value>,
+    budget: &mut InputBudget<'_>,
+    depth: usize,
 ) -> Result<(JsonValue, Node<Value>), Box<GraphQLError>> {
     if let Some(variable_name) = value.as_variable() {
         return match prepared.variables.get(variable_name.as_str()) {
@@ -1712,14 +1881,20 @@ fn coerce_input_value(
                     value.location(),
                 ))
             }
-            Some(variable_value) => Ok((variable_value.clone(), value.clone())),
+            Some(variable_value) => {
+                budget.variable(prepared, path, value.location(), variable_name, depth)?;
+                Ok((variable_value.clone(), value.clone()))
+            }
             None if ty.is_non_null() => Err(new_execution_error(
                 prepared,
                 path,
                 format!("missing variable '${variable_name}' for non-null type '{ty}'"),
                 value.location(),
             )),
-            None => Ok((JsonValue::Null, value.clone())),
+            None => {
+                budget.charge(prepared, path, value.location(), input_work::SCALAR)?;
+                Ok((JsonValue::Null, value.clone()))
+            }
         };
     }
 
@@ -1732,17 +1907,21 @@ fn coerce_input_value(
                 value.location(),
             ))
         } else {
+            budget.charge(prepared, path, value.location(), input_work::SCALAR)?;
             Ok((JsonValue::Null, value.clone()))
         };
     }
 
     let type_name = match ty {
         Type::List(inner) | Type::NonNullList(inner) => {
+            budget.enter_container(prepared, path, value.location(), depth)?;
             let coerced = value
                 .as_list()
                 .unwrap_or(std::slice::from_ref(value))
                 .iter()
-                .map(|value| coerce_input_value(schema, prepared, path, inner, value))
+                .map(|value| {
+                    coerce_input_value(schema, prepared, path, inner, value, budget, depth + 1)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             let (values, literals): (Vec<_>, Vec<_>) = coerced.into_iter().unzip();
 
@@ -1754,7 +1933,9 @@ fn coerce_input_value(
     if type_name.as_str() == "ID"
         && let Value::Int(integer) = value.as_ref()
     {
-        return Ok((JsonValue::from(integer.as_str()), value.clone()));
+        let coerced = JsonValue::from(integer.as_str());
+        budget.charge(prepared, path, value.location(), input_work::node(&coerced))?;
+        return Ok((coerced, value.clone()));
     }
 
     if let Some(ExtendedType::InputObject(input)) = schema.types.get(type_name) {
@@ -1766,6 +1947,7 @@ fn coerce_input_value(
                 value.location(),
             )
         })?;
+        budget.enter_container(prepared, path, value.location(), depth)?;
 
         let specified_fields = first_object_fields(object);
         let (values, literals) = input.fields.iter().try_fold(
@@ -1786,8 +1968,21 @@ fn coerce_input_value(
 
                 match value {
                     Some(value) => {
-                        let (value, literal) =
-                            coerce_input_value(schema, prepared, path, &definition.ty, value)?;
+                        budget.charge(
+                            prepared,
+                            path,
+                            value.location(),
+                            input_work::OBJECT_FIELD,
+                        )?;
+                        let (value, literal) = coerce_input_value(
+                            schema,
+                            prepared,
+                            path,
+                            &definition.ty,
+                            value,
+                            budget,
+                            depth + 1,
+                        )?;
                         coerced.insert(name.as_str(), value);
                         literals.push((name.clone(), literal));
                     }
@@ -1817,12 +2012,27 @@ fn coerce_input_value(
             Value::Enum(value) => value.as_str().to_owned(),
             value => value.to_string(),
         };
-        return Ok((JsonValue::from(coerced), value.clone()));
+        let coerced = JsonValue::from(coerced);
+        budget.charge(prepared, path, value.location(), input_work::node(&coerced))?;
+        return Ok((coerced, value.clone()));
     }
 
-    input_literal_to_json(value)
-        .map_err(|error| new_execution_error(prepared, path, error.message, error.location))
-        .map(|coerced| (coerced, value.clone()))
+    let coerced = input_literal_to_json(value)
+        .map_err(|error| new_execution_error(prepared, path, error.message, error.location))?;
+    budget.check_depth(
+        prepared,
+        path,
+        value.location(),
+        depth,
+        input_work::depth(&coerced),
+    )?;
+    budget.charge(
+        prepared,
+        path,
+        value.location(),
+        input_work::value(&coerced),
+    )?;
+    Ok((coerced, value.clone()))
 }
 
 fn variable_literal(
@@ -1830,36 +2040,44 @@ fn variable_literal(
     prepared: &PreparedRequest,
     definition: &reed_compiler::ast::VariableDefinition,
     value: &JsonValue,
-    path: &[ResponseDataPathSegment],
+    budget: &mut InputBudget<'_>,
 ) -> Result<Node<Value>, Box<GraphQLError>> {
     match prepared.provided_variables.get(definition.name.as_str()) {
         Some(provided) => variable_value_literal(
             schema,
             prepared,
-            path,
             &definition.ty,
             provided,
             value,
             &definition.name,
+            budget,
+            0,
         ),
         None => match definition.default_value.as_ref() {
             Some(default) => {
-                coerce_input_value(schema, prepared, path, &definition.ty, default).map(|(_, v)| v)
+                coerce_input_value(schema, prepared, &[], &definition.ty, default, budget, 0)
+                    .map(|(_, v)| v)
             }
             None => Ok(Node::new(Value::Variable(definition.name.clone()))),
         },
     }
 }
 
+/// Builds the GraphQL literal of a coerced variable value.
+///
+/// Provided parts mirror the coerced value; input object fields filled from
+/// default values are coerced again from their default literals, charged to
+/// `budget`.
 #[allow(clippy::too_many_arguments)]
 fn variable_value_literal(
     schema: &Valid<Schema>,
     prepared: &PreparedRequest,
-    path: &[ResponseDataPathSegment],
     ty: &Type,
     provided: &JsonValue,
     coerced: &JsonValue,
     variable_name: &Name,
+    budget: &mut InputBudget<'_>,
+    depth: usize,
 ) -> Result<Node<Value>, Box<GraphQLError>> {
     let marker = || Node::new(Value::Variable(variable_name.clone()));
     if provided.is_null() || coerced.is_null() {
@@ -1882,11 +2100,12 @@ fn variable_value_literal(
                     variable_value_literal(
                         schema,
                         prepared,
-                        path,
                         inner,
                         provided,
                         item,
                         variable_name,
+                        budget,
+                        depth + 1,
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1912,18 +2131,27 @@ fn variable_value_literal(
                     Some(provided) => variable_value_literal(
                         schema,
                         prepared,
-                        path,
                         &field.ty,
                         provided,
                         coerced,
                         variable_name,
+                        budget,
+                        depth + 1,
                     ),
                     None => field
                         .default_value
                         .as_ref()
                         .map(|default| {
-                            coerce_input_value(schema, prepared, path, &field.ty, default)
-                                .map(|(_, literal)| literal)
+                            coerce_input_value(
+                                schema,
+                                prepared,
+                                &[],
+                                &field.ty,
+                                default,
+                                budget,
+                                depth + 1,
+                            )
+                            .map(|(_, literal)| literal)
                         })
                         .unwrap_or_else(|| Ok(marker())),
                 }
@@ -2869,9 +3097,16 @@ mod tests {
             .next()
             .unwrap()[0];
 
-        super::coerce_argument_values(&schema, &prepared, &[], field, &field.definition)
-            .unwrap()
-            .values
+        super::coerce_argument_values(
+            &schema,
+            &prepared,
+            &[],
+            field,
+            &field.definition,
+            &mut super::InputBudget::new(&prepared.argument_work, usize::MAX),
+        )
+        .unwrap()
+        .values
     }
 
     async fn execute_value(field_type: &str, value: JsonValue) -> JsonValue {
@@ -3384,9 +3619,15 @@ mod tests {
         let fields = super::collect_fields(&schema, &prepared);
         let field = fields.get("hello").unwrap()[0];
 
-        let arguments =
-            super::coerce_argument_values(&schema, &prepared, &[], field, &field.definition)
-                .unwrap();
+        let arguments = super::coerce_argument_values(
+            &schema,
+            &prepared,
+            &[],
+            field,
+            &field.definition,
+            &mut super::InputBudget::new(&prepared.argument_work, usize::MAX),
+        )
+        .unwrap();
 
         assert_eq!(arguments.values.get("name"), Some(&json!("Sheri")));
     }
@@ -3522,9 +3763,15 @@ mod tests {
             .unwrap()[0];
         let path = vec![ResponseDataPathSegment::Field(field.response_key().clone())];
 
-        let error =
-            super::coerce_argument_values(&schema, &prepared, &path, field, &field.definition)
-                .unwrap_err();
+        let error = super::coerce_argument_values(
+            &schema,
+            &prepared,
+            &path,
+            field,
+            &field.definition,
+            &mut super::InputBudget::new(&prepared.argument_work, usize::MAX),
+        )
+        .unwrap_err();
 
         assert_eq!(error.path, path);
     }

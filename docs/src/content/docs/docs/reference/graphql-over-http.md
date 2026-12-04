@@ -183,21 +183,28 @@ change: the maintained adapters return 400 for syntax errors and 422 for
 validation errors, with `errors` and no `data`. Applications can set
 `request_error_limit` with `ExecutionOptions`; requests cannot change it.
 
-During execution, each response may pass at most 4,000,000 units of argument
-work to resolvers by default. Every resolver call adds the size of its coerced
-arguments: each null, scalar, enum, list, and input object counts once,
-including the items of a list and the fields of an input object, and each
-string also counts its length in bytes. A call is
-charged each time it runs, so a large variable used under many aliases or by
-every item of a returned list is charged for every use. A field whose arguments
-would exceed the limit is not resolved; it fails with an
+During execution, each response may pass at most 64 MiB of argument work to
+resolvers by default. Work approximates the memory that coerced argument values
+occupy: each null, scalar, or enum costs 256, each list or input object costs
+320, each input object field adds 32, and each string adds its length in bytes.
+Input object fields filled in from default values count like provided ones, so
+a small literal such as `{}` can cost far more than its size in the document.
+Every resolver call adds the work of its coerced arguments. A call is charged
+each time it runs, so a large variable used under many aliases or by every item
+of a returned list is charged for every use. A field whose arguments would
+exceed the limit is not resolved; it fails with an
 `Argument work limit exceeded` field error, and null propagates as for any
-other field error. This is an execution error: the maintained adapters return
-294 with `data` and `errors`. A subscription root field over the limit fails as
-a request error before its source is created. Each subscription event starts
-with a new budget.
-Applications can set `argument_work_limit` with `ExecutionOptions`; requests
-cannot change it.
+other field error. Coercion stops as soon as the limit would be exceeded. Work
+done coercing arguments that then fail, whether by exceeding the limit or for
+another reason, stays charged, so repeating such a field under aliases cannot
+repeat the work without bound. This is an execution error: the maintained
+adapters return 294 with
+`data` and `errors`. A subscription root field over the limit fails as a
+request error before its source is created. Each subscription event starts with
+a new budget. The coerced variable values of a request are limited to the same
+amount before execution; exceeding it is a request error, and the maintained
+adapters return 422 with `errors` and no `data`. Applications can set
+`argument_work_limit` with `ExecutionOptions`; requests cannot change it.
 
 Each response may also execute at most 50,000 fields and complete at most
 50,000 list items by default. Every field in a selection set counts once for
@@ -228,18 +235,21 @@ request error: the maintained adapters return 422 with `errors` and no `data`.
 Applications can set `introspection_node_limit` with `ExecutionOptions`; requests
 cannot change it.
 
-Each variable value may nest at most 128 arrays and objects by default,
-matching the default recursion limit of `serde_json`, so the maintained adapters
-never parse a variable that exceeds it. Every array or object counts one level,
-including those inside custom scalar values. A deeper value is rejected before
-it is coerced or any resolver runs, with a
+Each variable and argument value may nest at most 128 arrays and objects by
+default, matching the default recursion limit of `serde_json`. Every array or
+object counts one level, including those inside custom scalar values and those
+filled in from input object default values, so a schema whose defaults nest
+deeply can exceed the limit even when the request sends `{}`. A variable that
+exceeds it is rejected before any resolver runs, with a
 `value of variable … is nested more than 128 levels deep` error. This is a
 GraphQL request error: the maintained adapters return 422 with `errors` and no
-`data`. The limit matters to applications that build variables in memory or
-parse request bodies with a different JSON parser. Coercing and converting a
-value uses call stack in proportion to its depth, so applications that raise
-`variable_depth_limit` with `ExecutionOptions` should also confirm the stack
-size of the threads that execute requests; requests cannot change the limit.
+`data`. An argument that exceeds it, including a variable placed inside an
+argument literal, fails its field with an
+`input value is nested more than 128 levels deep` field error, or the request
+for a subscription root field. Coercing and converting a value uses call stack
+in proportion to its depth, so applications that raise `variable_depth_limit`
+with `ExecutionOptions` should also confirm the stack size of the threads that
+execute requests; requests cannot change the limit.
 
 The runtime implements subscription execution and cancellation, but the adapters
 do not provide SSE framing or the `graphql-transport-ws` protocol. These remain
