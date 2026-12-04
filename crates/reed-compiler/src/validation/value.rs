@@ -352,12 +352,21 @@ fn value_type(
                     );
                 }
 
+                // Index the supplied fields once so each schema field is looked up in
+                // constant time. With duplicate keys, which 5.6.3 reports separately, the
+                // first value is validated and the field counts as null if any occurrence
+                // is null.
+                let mut supplied =
+                    crate::collections::HashMap::<&str, (&Node<ast::Value>, bool)>::default();
+                for (name, value) in obj {
+                    supplied.entry(name.as_str()).or_insert((value, false)).1 |= value.is_null();
+                }
+
                 input_obj.fields.iter().for_each(|(input_name, f)| {
                     let ty = &f.ty;
-                    let is_missing = !obj.iter().any(|(value_name, ..)| input_name == value_name);
-                    let is_null = obj
-                        .iter()
-                        .any(|(name, value)| input_name == name && value.is_null());
+                    let used_val = supplied.get(input_name.as_str());
+                    let is_missing = used_val.is_none();
+                    let is_null = used_val.is_some_and(|(_, is_null)| *is_null);
 
                     // If the input object field type is non_null, and no
                     // default value is provided, or if the value provided
@@ -378,9 +387,7 @@ fn value_type(
                         );
                     }
 
-                    let used_val = obj.iter().find(|(obj_name, ..)| obj_name == input_name);
-
-                    if let Some((_, v)) = used_val {
+                    if let Some((v, _)) = used_val {
                         let field_location = location.map(|_| UsageLocation {
                             requires_non_null: is_one_of,
                             ..UsageLocation::of(f)

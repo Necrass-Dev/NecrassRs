@@ -1134,14 +1134,17 @@ where
         },
         Some(ExtendedType::InputObject(input)) => {
             if let Some(object) = value.as_object() {
+                let literal_fields = match literal {
+                    Some(Value::Object(fields)) => first_object_fields(fields),
+                    _ => HashMap::new(),
+                };
                 for (name, definition) in &input.fields {
                     if let Some(value) = object.get(name.as_str()) {
                         let field_literal = match literal {
                             Some(Value::Variable(_)) => literal,
-                            Some(Value::Object(fields)) => fields
-                                .iter()
-                                .find(|(field_name, _)| field_name == name)
-                                .map(|(_, value)| value.as_ref()),
+                            Some(Value::Object(_)) => literal_fields
+                                .get(name.as_str())
+                                .map(|value| value.as_ref()),
                             _ => None,
                         };
                         validate_custom_scalar_value::<C, D>(
@@ -1679,6 +1682,17 @@ fn coerce_argument_values(
     )
 }
 
+/// Indexes object literal fields by name in one pass. Validation rejects duplicate
+/// names before execution; if one remains, the first occurrence wins, as a linear
+/// search would return.
+fn first_object_fields(fields: &[(Name, Node<Value>)]) -> HashMap<&str, &Node<Value>> {
+    let mut indexed = HashMap::with_capacity(fields.len());
+    for (name, value) in fields {
+        indexed.entry(name.as_str()).or_insert(value);
+    }
+    indexed
+}
+
 fn coerce_input_value(
     schema: &Valid<Schema>,
     prepared: &PreparedRequest,
@@ -1751,13 +1765,11 @@ fn coerce_input_value(
             )
         })?;
 
+        let specified_fields = first_object_fields(object);
         let (values, literals) = input.fields.iter().try_fold(
             (JsonMap::new(), Vec::new()),
             |(mut coerced, mut literals), (name, definition)| {
-                let specified = object
-                    .iter()
-                    .find(|(field_name, _)| field_name == name)
-                    .map(|(_, value)| value);
+                let specified = specified_fields.get(name.as_str()).copied();
                 let value = match specified {
                     Some(value)
                         if value.as_variable().is_some_and(|variable_name| {

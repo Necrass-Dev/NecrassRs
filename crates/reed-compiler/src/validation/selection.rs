@@ -211,12 +211,26 @@ fn same_value(left: &ast::Value, right: &ast::Value) -> bool {
             // This check could miss out on keys that exist in `right`, but not in `left`, if `left` contains duplicate keys.
             // We assume that that doesn't happen. GraphQL does not support duplicate keys and
             // that is checked elsewhere in validation.
-            left.iter().all(|(key, value)| {
-                right
-                    .iter()
-                    .find(|(other_key, _)| key == other_key)
-                    .is_some_and(|(_, other_value)| same_value(value, other_value))
-            })
+            if right.len() > 20 {
+                // Index wide objects so the comparison stays linear. The first occurrence of
+                // a duplicate key wins, as in the linear search below.
+                let mut other = HashMap::default();
+                for (key, value) in right {
+                    other.entry(key).or_insert(value);
+                }
+                left.iter().all(|(key, value)| {
+                    other
+                        .get(key)
+                        .is_some_and(|other_value| same_value(value, other_value))
+                })
+            } else {
+                left.iter().all(|(key, value)| {
+                    right
+                        .iter()
+                        .find(|(other_key, _)| key == other_key)
+                        .is_some_and(|(_, other_value)| same_value(value, other_value))
+                })
+            }
         }
         _ => false,
     }
