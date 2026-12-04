@@ -347,6 +347,9 @@ fn coerce_variable_value(
                     });
                 }
                 budget.enter_container(depth)?;
+                // Charge every supplied field before allocating its placeholder; fields
+                // filled in from defaults are charged as they are added below.
+                budget.charge(input_work::OBJECT_FIELD.saturating_mul(object.len()))?;
                 // Coerce each supplied value once into a new object. Placeholders keep the
                 // supplied key order; copying the whole object here would copy every
                 // descendant again at each level of a recursive input type.
@@ -356,7 +359,6 @@ fn coerce_variable_value(
                     .collect();
                 for (field_name, field_def) in &ty_def.fields {
                     if let Some(field_value) = object.get(field_name.as_str()) {
-                        budget.charge(input_work::OBJECT_FIELD)?;
                         let value = coerce_variable_value(
                             schema,
                             &format_args!("input field {ty_name}.{field_name}"),

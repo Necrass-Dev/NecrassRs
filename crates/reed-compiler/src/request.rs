@@ -36,7 +36,8 @@ pub fn coerce_variable_values(
 /// Default for [`VariableCoercionLimits::depth_limit`].
 ///
 /// Matches the default recursion limit of `serde_json`, so a value parsed from a JSON
-/// request body with that limit is never rejected.
+/// request body with that limit never fails the check of the provided value. The value
+/// can still exceed the limit once input object defaults are filled in.
 pub const DEFAULT_VARIABLE_DEPTH_LIMIT: usize = 128;
 
 /// Default for [`VariableCoercionLimits::work_limit`]: 64 MiB.

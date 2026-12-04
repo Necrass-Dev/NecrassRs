@@ -10,10 +10,9 @@
     coerced values, including fields filled in from defaults: the depth limit
     also covers argument values, including a variable placed inside an
     argument literal, and the work limit also bounds the coerced variable
-    values of a request, which fail as a request error. A field whose
-    arguments run out of argument work part-way through coercion uses up the
-    rest of the budget, so later fields with arguments in the same response
-    fail as well. [GHSA-pcw7-6hm5-vf8f]
+    values of a request, which fail as a request error. Work done coercing
+    arguments that then fail stays charged, so aliases cannot repeat
+    abandoned work. [GHSA-pcw7-6hm5-vf8f]
 
  -  Changed argument work to approximate the bytes of coerced argument
     values. Each null, scalar, or enum now costs 256, each list or input

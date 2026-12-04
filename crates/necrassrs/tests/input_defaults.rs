@@ -310,3 +310,70 @@ fn variables_count_toward_the_depth_of_enclosing_literals() {
         "input value is nested more than 128 levels deep"
     );
 }
+
+/// `T0` fills a two-branch default chain of `levels` levels, then a linear chain
+/// nested deeper than the default depth limit, so coercing `{}` builds the first
+/// expansion before it fails with a depth error.
+fn late_depth_error(levels: usize) -> String {
+    let mut sdl = String::from(
+        "type Query { f(x: T0): Int } input Leaf { value: String } \
+         input T0 { a: B0 = {} z: D0 = {} }",
+    );
+    for level in 0..levels {
+        let next = if level + 1 == levels {
+            "Leaf".to_owned()
+        } else {
+            format!("B{}", level + 1)
+        };
+        sdl.push_str(&format!(
+            " input B{level} {{ a: {next} = {{}} b: {next} = {{}} }}"
+        ));
+    }
+    for level in 0..200 {
+        let next = if level + 1 == 200 {
+            "Leaf".to_owned()
+        } else {
+            format!("D{}", level + 1)
+        };
+        sdl.push_str(&format!(" input D{level} {{ a: {next} = {{}} }}"));
+    }
+    sdl
+}
+
+#[test]
+fn work_before_a_failed_coercion_stays_charged() {
+    let aliases = 500;
+    let fields = (0..aliases)
+        .map(|index| format!("a{index}: f(x: {{}})"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (allocated, response) = execute(
+        &late_depth_error(10),
+        Request::new(format!("{{ {fields} }}")),
+        work_limit(LIMIT),
+    );
+
+    let errors = response["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), aliases, "{response}");
+    assert_eq!(
+        errors[0]["message"],
+        "input value is nested more than 128 levels deep"
+    );
+    // Each alias expanding the first branch again would allocate hundreds of
+    // times the limit.
+    assert!(allocated < 8 * LIMIT, "allocated {allocated} bytes");
+}
+
+#[test]
+fn arguments_rejected_before_any_work_leave_the_budget_unchanged() {
+    let sdl = "type Query { f(x: L): Int g(n: Int): Int } input L { v: String }";
+    // An empty input object costs 320 and an Int 256.
+    let (_, response) = execute(
+        sdl,
+        Request::new("{ a: f(x: {}) b: g(n: 1) }"),
+        work_limit(300),
+    );
+
+    assert_eq!(response["data"], json!({ "a": null, "b": 0 }), "{response}");
+    assert!(first_error(&response).starts_with("Argument work limit exceeded"));
+}

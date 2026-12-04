@@ -194,10 +194,11 @@ each time it runs, so a large variable used under many aliases or by every item
 of a returned list is charged for every use. A field whose arguments would
 exceed the limit is not resolved; it fails with an
 `Argument work limit exceeded` field error, and null propagates as for any
-other field error. Coercion stops as soon as the limit would be exceeded. A
-field whose arguments run out of budget part-way through coercion uses up the
-rest of the budget, so later fields with arguments in the same response fail as
-well. This is an execution error: the maintained adapters return 294 with
+other field error. Coercion stops as soon as the limit would be exceeded. Work
+done coercing arguments that then fail, whether by exceeding the limit or for
+another reason, stays charged, so repeating such a field under aliases cannot
+repeat the work without bound. This is an execution error: the maintained
+adapters return 294 with
 `data` and `errors`. A subscription root field over the limit fails as a
 request error before its source is created. Each subscription event starts with
 a new budget. The coerced variable values of a request are limited to the same

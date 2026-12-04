@@ -178,9 +178,10 @@ pub struct ExecutionOptions {
     /// arguments would exceed the limit is not resolved and produces a field
     /// error; for a subscription root field, the subscription fails with a
     /// request error instead. Coercion stops as soon as the limit would be
-    /// exceeded; a field whose arguments run out of budget part-way through
-    /// coercion uses up the rest of the budget, so later fields with arguments
-    /// fail as well. The coerced variable values of a request are limited to
+    /// exceeded. Work done coercing arguments that then fail, whether by
+    /// exceeding the limit or for another reason, stays charged, so repeating
+    /// such a field under aliases cannot repeat the work without bound. The
+    /// coerced variable values of a request are limited to
     /// the same amount, and exceeding it is a request error. Each subscription
     /// event starts with a new budget. Zero allows only fields without
     /// argument values. This is controlled by the application, not by GraphQL
@@ -221,8 +222,9 @@ pub struct ExecutionOptions {
     /// Maximum nesting depth of each coerced variable and argument value.
     ///
     /// Defaults to 128, matching the default recursion limit of `serde_json`,
-    /// so variables parsed from a JSON request body by the maintained adapters
-    /// are never rejected. Each array or object in a value counts one level,
+    /// so the maintained adapters never parse a provided variable deeper than
+    /// the default. A shallow variable can still exceed it once input object
+    /// defaults are filled in. Each array or object in a value counts one level,
     /// including those inside custom scalar values and those filled in from
     /// input object default values; scalars and null count none. A deeper
     /// variable value is rejected as a request error before any resolver runs.
@@ -1439,9 +1441,10 @@ type CachedArguments = Result<(Arc<CoercedArguments>, usize), Box<GraphQLError>>
 ///
 /// Coercion itself charges every value node as it is built (see [`InputBudget`]),
 /// so input object defaults that expand a small literal into a large value stop
-/// at the remaining budget. A coercion that runs out part-way uses up the rest of
-/// the budget: aliases are separate field nodes that do not share cache entries,
-/// and charging nothing would let each of them repeat the abandoned work.
+/// at the remaining budget. A coercion that fails, including by running out of
+/// budget, still charges the work it did before failing: aliases are separate
+/// field nodes that do not share cache entries, and charging nothing would let
+/// each of them repeat the abandoned work.
 #[derive(Debug)]
 pub(crate) struct ArgumentWork {
     limit: usize,
@@ -1492,9 +1495,13 @@ impl ArgumentWork {
         self.limit.saturating_sub(self.used.load(Ordering::Relaxed))
     }
 
-    /// Uses up the rest of the budget.
-    fn exhaust(&self) {
-        self.used.fetch_max(self.limit, Ordering::Relaxed);
+    /// Charges `work` already done, up to the limit, even if it does not fit.
+    fn consume(&self, work: usize) {
+        let _ = self
+            .used
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                Some(used.saturating_add(work).min(self.limit).max(used))
+            });
     }
 
     /// Whether `work` more values fit in the remaining budget, without charging them.
@@ -1587,10 +1594,11 @@ fn field_arguments(
             ) {
                 Ok(arguments) => (Arc::new(arguments), budget.used, false),
                 Err(_) if budget.exceeded => {
-                    work.exhaust();
+                    work.consume(budget.used);
                     return Err(argument_work_limit_error(prepared, path, field, work.limit));
                 }
                 Err(error) => {
+                    work.consume(budget.used);
                     work.cache().insert(key, Err(error.clone()));
                     return Err(error);
                 }

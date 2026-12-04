@@ -287,3 +287,23 @@ fn work_limit_admits_exactly_the_work_of_the_coerced_values() {
     );
     assert!(short.unwrap_err().contains("work limit"));
 }
+
+#[test]
+fn rejected_objects_do_not_allocate_their_fields() {
+    let fields: String = (0..2_000).map(|index| format!(" f{index}: Int")).collect();
+    let sdl = format!("input Wide {{{fields} }} type Query {{ f(x: Wide): Int }}");
+    let value: JsonMap = (0..2_000)
+        .map(|index| (format!("f{index}").into(), JsonValue::Null))
+        .collect();
+    let (allocated, result) = coerce_with_limits(
+        &sdl,
+        "query($v: Wide) { f(x: $v) }",
+        json!({ "v": value }),
+        VariableCoercionLimits::default().work_limit(input_work::CONTAINER),
+    );
+
+    assert!(result.unwrap_err().contains("work limit"));
+    // Checking the depth of the supplied value takes about 32 KB; a placeholder
+    // map for the 2,000 supplied fields would add about 300 KB more.
+    assert!(allocated < 64 * 1024, "allocated {allocated} bytes");
+}
