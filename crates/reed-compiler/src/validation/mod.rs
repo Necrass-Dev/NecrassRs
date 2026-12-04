@@ -58,8 +58,10 @@ pub struct ValidationOptions {
     /// A value of zero applies only the 2,048-work minimum.
     /// Field-merging validation applies the same limit separately to its own
     /// work: the selections visited while merging the selection sets of fields
-    /// selected into one response name, and the steps spent comparing their
-    /// argument values. A fragment is expanded once for all parents that
+    /// selected into one response name, the copies of fields selected on an
+    /// interface or union that join the fields of each object type selecting
+    /// the same response name, and the steps spent comparing their argument
+    /// values. A fragment is expanded once for all parents that
     /// select only the same fragment spreads; a parent that also selects fields
     /// of its own expands it again, even when another parent selects the same
     /// text. Each pair of fields is compared once.

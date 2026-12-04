@@ -6,9 +6,10 @@
     concurrent requests multiplied the memory. Such a request now fails as a
     request error with the validation work limit message within a few
     milliseconds. Applications whose documents spread a large fragment under
-    many parent fields that also select fields of their own may need a larger
-    `validation_work_multiplier`; for example, a document that spreads a
-    50-field fragment under 50 parents that each select `id` exceeds the
-    default of 8. [GHSA-g289-j9xw-mvmg]
+    many parent fields that also select fields of their own, or select one
+    response name many times on an interface and on many of its object
+    types, may need a larger `validation_work_multiplier`; for example, a
+    document that spreads a 50-field fragment under 50 parents that each
+    select `id` exceeds the default of 8. [GHSA-g289-j9xw-mvmg]
 
 [GHSA-g289-j9xw-mvmg]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-g289-j9xw-mvmg

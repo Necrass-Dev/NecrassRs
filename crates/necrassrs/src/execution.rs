@@ -138,7 +138,9 @@ pub struct ExecutionOptions {
     /// merging fields that share a response name, before rejection. Merging
     /// counts the selections it visits, including a shared fragment expanded
     /// again under each parent that selects its own fields next to the
-    /// spread, and the argument values it compares.
+    /// spread, a copy of each field selected on an interface or union for
+    /// every object type that selects the same response name, and the
+    /// argument values it compares.
     /// This is controlled by the application, not by GraphQL request input.
     pub validation_work_multiplier: usize,
     /// Maximum number of lexical tokens parsed from a request document.

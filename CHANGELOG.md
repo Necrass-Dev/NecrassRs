@@ -16,10 +16,11 @@ To be released.
     concurrent requests multiplied the memory. Such a request now fails as a
     request error with the validation work limit message within a few
     milliseconds. Applications whose documents spread a large fragment under
-    many parent fields that also select fields of their own may need a larger
-    `validation_work_multiplier`; for example, a document that spreads a
-    50-field fragment under 50 parents that each select `id` exceeds the
-    default of 8. [GHSA-g289-j9xw-mvmg]
+    many parent fields that also select fields of their own, or select one
+    response name many times on an interface and on many of its object
+    types, may need a larger `validation_work_multiplier`; for example, a
+    document that spreads a 50-field fragment under 50 parents that each
+    select `id` exceeds the default of 8. [GHSA-g289-j9xw-mvmg]
  -  Fixed a request spending time quadratic in its document size during
     validation. A request of about 35 KB that selected one field twice with
     wide object arguments in a fragment spread under many parents occupied an
@@ -84,11 +85,16 @@ To be released.
     selecting one field of its own, took about half a second and 600 MB of
     memory to validate. Parents that select only the same fragment spreads
     now share one expansion of the fragment. Validation against a schema
-    also counts the selections that field merging visits against the
-    validation work limit of `ValidationOptions`, together with its argument
-    comparisons, so a document that spreads a large fragment under many
-    parents that select fields of their own now fails validation with the
-    work limit error. Such documents may need a larger `work_multiplier`.
+    also counts the selections that field merging visits, and the copies of
+    fields selected on an interface or union that join the fields of each
+    object type selecting the same response name, against the validation
+    work limit of `ValidationOptions`, together with its argument
+    comparisons. A document that spreads a large fragment under many parents
+    that select fields of their own, or that selects one response name many
+    times on an interface and on many of its object types, now fails
+    validation with the work limit error; for example, selecting `x` 45
+    times on an interface and once on each of 45 implementing types exceeds
+    the default limit. Such documents may need a larger `work_multiplier`.
     [GHSA-g289-j9xw-mvmg]
  -  Fixed result coercion errors exposing the value a resolver returned. When
     a resolver returned a value that did not fit a field's enum or built-in
