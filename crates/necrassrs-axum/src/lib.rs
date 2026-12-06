@@ -39,7 +39,9 @@
 //!
 //! Malformed JSON receives 400, invalid JSON fields receive 422, unsupported
 //! content types receive 415, and oversized bodies receive 413. Route methods
-//! other than GET and POST receive Axum's 405. GET mutations receive 405.
+//! other than GET and POST receive Axum's 405. A GET request that selects a
+//! mutation receives 405 with `Allow: POST` after the document is parsed and
+//! validated; see [`GraphQLResponse`].
 //! GraphQL syntax errors receive 400;
 //! other GraphQL request errors receive 422. Error-free execution results receive
 //! 200; execution results with field errors receive 294. Mount
@@ -55,7 +57,7 @@ use axum::{
     middleware::Next,
     response::{Html, IntoResponse, Response as AxumResponse},
 };
-use necrassrs::{JsonMap, OperationType, Request, Response};
+use necrassrs::{JsonMap, Request, Response};
 use serde::Deserialize;
 
 #[derive(Clone, Copy)]
@@ -156,6 +158,8 @@ pub fn graphiql_html(endpoint_url: &str) -> Html<String> {
 ///
 /// Extracts `query`, optional `variables`, `operationName`, and `extensions`.
 /// GraphQL document validation happens during runtime execution, not extraction.
+/// GET requests disallow mutations with [`Request::with_mutations_allowed`], so
+/// execution rejects a selected mutation instead of running it.
 /// POST consumes the request body, so this should be the handler's last extractor.
 /// Extraction failures use Axum's JSON rejection responses.
 pub struct GraphQLRequest(
@@ -244,8 +248,8 @@ where
             request = request.with_operation_name(operation_name);
         }
 
-        if method == Method::GET && request.operation_type() == Some(OperationType::Mutation) {
-            return Err((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response());
+        if method == Method::GET {
+            request = request.with_mutations_allowed(false);
         }
         if sse_only {
             return Err(StatusCode::NOT_ACCEPTABLE.into_response());
@@ -265,6 +269,8 @@ fn parse_optional_map(value: &str) -> Result<Option<JsonMap>, serde_json::Error>
 /// Converts a completed runtime response to an HTTP response.
 ///
 /// Subscriptions passed to single-response execution receive HTTP 406.
+/// Mutations that the request does not allow, such as mutations over GET,
+/// receive HTTP 405 with `Allow: POST`.
 /// Syntax errors receive HTTP 400, other request errors HTTP 422;
 /// error-free execution responses receive HTTP 200, while responses with
 /// resolver errors receive HTTP 294, including when `data` is null. The content
@@ -280,6 +286,8 @@ impl IntoResponse for GraphQLResponse {
     fn into_response(self) -> AxumResponse {
         let status = if self.0.requires_response_stream() {
             StatusCode::NOT_ACCEPTABLE
+        } else if self.0.is_mutation_not_allowed() {
+            StatusCode::METHOD_NOT_ALLOWED
         } else if self.0.is_syntax_error() {
             StatusCode::BAD_REQUEST
         } else if self.0.is_request_error() {
@@ -291,6 +299,11 @@ impl IntoResponse for GraphQLResponse {
         };
 
         let mut response = (status, Json(self.0)).into_response();
+        if status == StatusCode::METHOD_NOT_ALLOWED {
+            response
+                .headers_mut()
+                .insert(header::ALLOW, header::HeaderValue::from_static("POST"));
+        }
         response.extensions_mut().insert(RuntimeResponse);
         response
     }

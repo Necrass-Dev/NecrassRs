@@ -1,7 +1,8 @@
 //! Actix extraction and response conversion for application-owned GraphQL handlers.
 //!
-//! GET query parameters and POST JSON objects are supported. GET mutations
-//! receive 405. JSON syntax errors receive 400, invalid request fields 422, unsupported
+//! GET query parameters and POST JSON objects are supported. A GET request that
+//! selects a mutation receives 405 with `Allow: POST` after the document is parsed
+//! and validated. JSON syntax errors receive 400, invalid request fields 422, unsupported
 //! content types 415, and oversized bodies 413. Configure body limits through
 //! `web::JsonConfig`. Custom JSON error handlers remain effective.
 //! GraphQL syntax errors receive 400 and other request errors 422. Error-free
@@ -18,7 +19,7 @@ use actix_web::{
     http::{Method, StatusCode, header},
     web::Html,
 };
-use necrassrs::{JsonMap, OperationType, Request, Response};
+use necrassrs::{JsonMap, Request, Response};
 use serde::Deserialize;
 
 /// Returns the built-in GraphiQL page for an application-selected endpoint.
@@ -165,14 +166,8 @@ fn finish_request(
     if let Some(operation_name) = operation_name {
         request = request.with_operation_name(operation_name);
     }
-    if method == Method::GET && request.operation_type() == Some(OperationType::Mutation) {
-        return Err(InternalError::from_response(
-            "Mutations require POST",
-            HttpResponse::MethodNotAllowed()
-                .insert_header((header::ALLOW, "POST"))
-                .finish(),
-        )
-        .into());
+    if method == Method::GET {
+        request = request.with_mutations_allowed(false);
     }
     if sse_only {
         return Err(InternalError::from_response(
@@ -211,6 +206,8 @@ fn invalid_request(message: String, empty: bool) -> actix_web::Error {
 /// root-null results.
 ///
 /// Subscriptions passed to single-response execution receive 406.
+/// Mutations that the request does not allow, such as mutations over GET,
+/// receive 405 with `Allow: POST`.
 /// GraphQL syntax errors receive 400; other request errors receive 422.
 /// The response media type is selected from the request's `Accept` preferences.
 pub struct GraphQLResponse(
@@ -228,6 +225,8 @@ impl Responder for GraphQLResponse {
         };
         let status = if self.0.requires_response_stream() {
             StatusCode::NOT_ACCEPTABLE
+        } else if self.0.is_mutation_not_allowed() {
+            StatusCode::METHOD_NOT_ALLOWED
         } else if self.0.is_syntax_error() {
             StatusCode::BAD_REQUEST
         } else if self.0.is_request_error() {
@@ -237,20 +236,20 @@ impl Responder for GraphQLResponse {
         } else {
             StatusCode::OK
         };
+        let mut builder = HttpResponse::build(status);
+        builder.insert_header((header::VARY, "Accept"));
+        if status == StatusCode::METHOD_NOT_ALLOWED {
+            builder.insert_header((header::ALLOW, "POST"));
+        }
         let Some(media_type) = negotiation.json else {
-            return HttpResponse::build(status)
-                .insert_header((header::VARY, "Accept"))
-                .finish();
+            return builder.finish();
         };
         let media_type = if !status.is_success() && negotiation.legacy_json {
             necrassrs_http::GRAPHQL_JSON
         } else {
             media_type
         };
-        HttpResponse::build(status)
-            .insert_header((header::VARY, "Accept"))
-            .content_type(media_type)
-            .json(self.0)
+        builder.content_type(media_type).json(self.0)
     }
 }
 

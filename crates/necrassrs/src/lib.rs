@@ -177,6 +177,8 @@ enum ResponseKind {
         syntax_error: bool,
         #[serde(skip)]
         response_stream_required: bool,
+        #[serde(skip)]
+        mutation_not_allowed: bool,
     },
     Execution(ExecutionResponse),
 }
@@ -227,6 +229,22 @@ impl Response {
         )
     }
 
+    /// Whether the selected operation was a mutation that the request did not allow.
+    ///
+    /// The check runs after parsing, validation, and operation selection, so
+    /// syntax and validation errors keep their own classification. HTTP adapters
+    /// use this to answer a GET mutation with 405 and `Allow: POST`. See
+    /// [`Request::with_mutations_allowed`].
+    pub fn is_mutation_not_allowed(&self) -> bool {
+        matches!(
+            self.0,
+            ResponseKind::RequestError {
+                mutation_not_allowed: true,
+                ..
+            }
+        )
+    }
+
     /// Constructs a response for one error that prevented execution.
     pub fn request_error(error: GraphQLError) -> Self {
         Self::request_errors(vec![error])
@@ -240,6 +258,7 @@ impl Response {
             errors,
             syntax_error: false,
             response_stream_required: false,
+            mutation_not_allowed: false,
         })
     }
 
@@ -248,6 +267,7 @@ impl Response {
             errors: vec![error],
             syntax_error: false,
             response_stream_required: true,
+            mutation_not_allowed: false,
         })
     }
 
@@ -265,6 +285,7 @@ impl From<request::RequestError> for Response {
             errors: error.errors,
             syntax_error: error.syntax_error,
             response_stream_required: false,
+            mutation_not_allowed: error.mutation_not_allowed,
         })
     }
 }

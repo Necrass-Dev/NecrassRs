@@ -17,7 +17,7 @@ Use these implementations as references:
 
 Use your framework's JSON parser and body-limit configuration. A POST body must be an object containing a required string `query`, optional object `variables` and `extensions`, and an optional string `operationName`; ignore unknown properties. The maintained adapters accept `null` for optional fields and treat it as absent. For GET, URL-decode `query` and `operationName`, parse `variables` and `extensions` as JSON objects, and normalize empty optional parameters as absent. Reject malformed JSON, missing or incorrectly typed fields, unsupported content types, and oversized bodies using the [status contract](/docs/graphql-over-http/#status-and-error-contract).
 
-Construct `Request::new(query)`, then call `with_variables(variables)` and `with_operation_name(operation_name)` when those values are present. Use `necrassrs::JsonMap` for variables. Request construction does not validate GraphQL; pass the request to execution and let the runtime handle document validation and coercion.
+Construct `Request::new(query)`, then call `with_variables(variables)` and `with_operation_name(operation_name)` when those values are present. Use `necrassrs::JsonMap` for variables. For GET, also call `with_mutations_allowed(false)`; execution then rejects a selected mutation after parsing and validation instead of running it. Do not classify the operation before execution: a separate parse can disagree with execution about the document. Request construction does not validate GraphQL; pass the request to execution and let the runtime handle document validation and coercion.
 
 ## Negotiate the response type
 
@@ -30,10 +30,11 @@ Negotiation needs access to the incoming headers. If your framework's response c
 Let the application handler call `execute` or `execute_with_options`; it owns the schema, dispatcher, and Context. Convert the returned `Response` using its public classification methods:
 
 1. `requires_response_stream()` selects 406 for ordinary JSON delivery.
-2. Otherwise, `is_syntax_error()` selects 400.
-3. Otherwise, `is_request_error()` selects 422.
-4. Otherwise, `is_execution_error()` selects 294, including partial data and `data: null` with errors.
-5. Error-free execution selects 200.
+2. Otherwise, `is_mutation_not_allowed()` selects 405 with `Allow: POST`.
+3. Otherwise, `is_syntax_error()` selects 400.
+4. Otherwise, `is_request_error()` selects 422.
+5. Otherwise, `is_execution_error()` selects 294, including partial data and `data: null` with errors.
+6. Error-free execution selects 200.
 
 Serialize `Response` directly with Serde. Use the negotiated media type, switching a non-2xx response to `necrassrs_http::GRAPHQL_JSON` only when `ResponseMediaTypes::legacy_json` is true. Include `Vary: Accept` without discarding existing values. Keep framework extraction errors separate from GraphQL response serialization.
 

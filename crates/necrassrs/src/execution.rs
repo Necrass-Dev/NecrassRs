@@ -511,6 +511,11 @@ where
         operation.operation.operation_type.name(),
         operation.operation.name.as_deref(),
     );
+    operation_span.in_scope(|| {
+        request_phase(&validate, || {
+            crate::request::check_mutations_allowed(request, &operation)
+        })
+    })?;
 
     let coerce = operation_span.in_scope(|| Span::phase("necrassrs.coerce_variables"));
     operation_span.in_scope(|| {

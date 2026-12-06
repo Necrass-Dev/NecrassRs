@@ -8,6 +8,16 @@ To be released.
 
 ### necrassrs
 
+ -  Added `Request::with_mutations_allowed` and
+    `Response::is_mutation_not_allowed`. A request that disallows mutations is
+    parsed and validated as usual, and a selected mutation is then rejected
+    with a request error before variables are coerced or a resolver runs.
+    HTTP adapters disallow mutations for GET requests. [[#98]]
+ -  Deprecated `Request::operation_type`. It parses the document again with
+    the default parser settings instead of the `ExecutionOptions` used for
+    execution, so its answer can differ from what execution selects. Use
+    `Request::with_mutations_allowed` to keep a request from executing a
+    mutation. [[#98]]
  -  Fixed `@include(if: $variable)` including the field when the variable's
     value is null. A null value is not `true`, so the field is now excluded,
     as GraphQL September 2026 requires; `@skip(if: $variable)` with a null
@@ -32,9 +42,42 @@ To be released.
     parse as GraphQL September 2026 requires; a variable description has
     no effect on execution. [[#106]]
 
+[#98]: https://github.com/Necrass-Dev/NecrassRs/issues/98
 [#106]: https://github.com/Necrass-Dev/NecrassRs/issues/106
 [#121]: https://github.com/Necrass-Dev/NecrassRs/issues/121
 [#122]: https://github.com/Necrass-Dev/NecrassRs/issues/122
+
+### necrassrs-axum
+
+ -  Changed how GET mutations are rejected. The adapter no longer parses the
+    document on its own before execution; execution parses it with the
+    configured `ExecutionOptions`, validates it, and rejects a selected
+    mutation with 405 and `Allow: POST`. The 405 response now has a GraphQL
+    request error body instead of an empty one. A GET mutation that fails to
+    parse, including one over the configured `token_limit`, now receives 400;
+    one that fails validation receives 422; and one that accepts only
+    `text/event-stream` receives 406. All of these received 405 before.
+    Applications that convert the runtime `Response` with their own code
+    instead of `GraphQLResponse` should map
+    `Response::is_mutation_not_allowed` to 405 with `Allow: POST`; otherwise
+    the rejection keeps their request-error status, and the mutation still
+    does not run. [[#98]]
+
+### necrassrs-actix
+
+ -  Changed how GET mutations are rejected. The adapter no longer parses the
+    document on its own before execution; execution parses it with the
+    configured `ExecutionOptions`, validates it, and rejects a selected
+    mutation with 405 and `Allow: POST`. The 405 response now has a GraphQL
+    request error body instead of an empty one. A GET mutation that fails to
+    parse, including one over the configured `token_limit`, now receives 400;
+    one that fails validation receives 422; and one that accepts only
+    `text/event-stream` receives 406. All of these received 405 before.
+    Applications that convert the runtime `Response` with their own code
+    instead of `GraphQLResponse` should map
+    `Response::is_mutation_not_allowed` to 405 with `Allow: POST`; otherwise
+    the rejection keeps their request-error status, and the mutation still
+    does not run. [[#98]]
 
 ### reed-compiler
 
