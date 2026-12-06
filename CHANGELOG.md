@@ -26,6 +26,11 @@ To be released.
     `float_roundtrip` feature, which Cargo feature unification applies to
     every use of `serde_json` in the application; `serde_json` documents it as
     roughly twice as slow at parsing floats. [[#121]]
+ -  Fixed requests failing with a syntax error when a comma followed an
+    alias name, a `...` spread, an operation description, or `extend`, or
+    when a variable definition had a description. These requests now
+    parse as GraphQL September 2026 requires; a variable description has
+    no effect on execution. [[#106]]
 
 [#106]: https://github.com/Necrass-Dev/NecrassRs/issues/106
 [#121]: https://github.com/Necrass-Dev/NecrassRs/issues/121
@@ -44,10 +49,27 @@ To be released.
     enables the `serde_json` `float_roundtrip` feature, which Cargo feature
     unification applies to every use of `serde_json` in the build; `serde_json`
     documents it as roughly twice as slow at parsing floats. [[#121]]
+ -  Fixed documents that place a comma after an alias name, a `...` spread,
+    a definition description, or `extend`, or that describe a variable
+    definition, failing to parse. A variable description is accepted but
+    not kept: `ast::VariableDefinition` has no field for it yet, so printing
+    the document drops it. [[#106], [#124]]
  -  Fixed introspection execution including a field under
     `@include(if: $variable)` when the variable's value is null. The field
     is now excluded, as GraphQL September 2026 requires, and
     `@skip(if: $variable)` with a null value still keeps it. [[#106]]
+
+[#124]: https://github.com/Necrass-Dev/NecrassRs/issues/124
+
+### reed-parser
+
+ -  Added parsing of a description before a variable definition, such as
+    `query Q("d" $x: Int)`, as GraphQL September 2026 allows. The
+    description is a `DESCRIPTION` child of the `VARIABLE_DEFINITION` node.
+    [[#106]]
+ -  Fixed a comma after an alias name, a `...` spread, a definition
+    description, or `extend` causing a syntax error. Commas are now ignored
+    wherever whitespace is, as GraphQL September 2026 requires. [[#106]]
 
 
 Version 0.4.11
