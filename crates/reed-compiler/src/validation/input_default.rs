@@ -1,4 +1,4 @@
-//! InputObjectDefaultValueHasCycle, GraphQL September 2025.
+//! InputObjectDefaultValueHasCycle, GraphQL September 2026 §3.10.
 use crate::ast::{InputValueDefinition, Value};
 use crate::collections::HashMap;
 use crate::schema::ExtendedType;

@@ -36,6 +36,11 @@ To be released.
     `float_roundtrip` feature, which Cargo feature unification applies to
     every use of `serde_json` in the application; `serde_json` documents it as
     roughly twice as slow at parsing floats. [[#121]]
+ -  Fixed an empty subscription operation, such as `subscription { }`, passing
+    validation. It is now a validation error (HTTP 422 in the adapters);
+    single-response execution used to report it as a subscription that
+    requires a response stream (406), and `subscribe` rejected it only after
+    validation. [[#106]]
  -  Fixed requests failing with a syntax error when a comma followed an
     alias name, a `...` spread, an operation description, or `extend`, or
     when a variable definition had a description. These requests now
@@ -117,6 +122,11 @@ To be released.
     `Boolean! = false` as GraphQL September 2026 specifies, so validation
     rejects an explicit `null` and introspection reports the argument as
     non-null. [[#106]]
+ -  Fixed validation of a subscription operation that selects no root field,
+    such as `subscription { }` or a subscription whose only selection is an
+    empty fragment. GraphQL September 2026 requires exactly one root field;
+    validation now reports that the subscription must select exactly one root
+    field, unless building the document already reported an error. [[#106]]
 
 [#124]: https://github.com/Necrass-Dev/NecrassRs/issues/124
 

@@ -95,6 +95,7 @@ fn walk_selections<'doc>(
 pub(crate) fn validate_subscription(
     document: &executable::ExecutableDocument,
     operation: &Node<executable::Operation>,
+    report_missing_root_field: bool,
     diagnostics: &mut DiagnosticList,
 ) {
     if !operation.is_subscription() {
@@ -137,7 +138,14 @@ pub(crate) fn validate_subscription(
         return;
     }
 
-    if field_names.len() > 1 {
+    if field_names.is_empty() && report_missing_root_field {
+        diagnostics.push(
+            operation.location(),
+            executable::BuildError::SubscriptionSelectsNoRootField {
+                name: operation.name.clone(),
+            },
+        );
+    } else if field_names.len() > 1 {
         diagnostics.push(
             operation.location(),
             executable::BuildError::SubscriptionUsesMultipleFields {

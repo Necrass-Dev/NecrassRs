@@ -10,7 +10,7 @@ use crate::validation::RecursionStack;
 use crate::Name;
 use crate::Node;
 
-// Implements InputObjectHasUnbreakableCycle from the pinned Working Draft.
+// Implements InputObjectHasUnbreakableCycle from GraphQL September 2026 §3.10.
 struct FindRecursiveInputValue<'a> {
     schema: &'a crate::Schema,
 }

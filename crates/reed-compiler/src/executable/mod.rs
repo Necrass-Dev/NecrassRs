@@ -259,6 +259,15 @@ pub(crate) enum BuildError {
     },
 
     #[error(
+        "{} must select exactly one root field",
+        subscription_name_or_anonymous(name)
+    )]
+    SubscriptionSelectsNoRootField {
+        /// Name of the operation
+        name: Option<Name>,
+    },
+
+    #[error(
         "{} can not have an introspection field as a root field",
         subscription_name_or_anonymous(name)
     )]

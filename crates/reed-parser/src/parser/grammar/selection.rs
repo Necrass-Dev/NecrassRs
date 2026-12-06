@@ -301,7 +301,7 @@ query SomeQuery(
 
     #[test]
     fn it_accepts_an_empty_selection_set() {
-        // GraphQL September 2025 §2.5 permits a selection list with zero items.
+        // GraphQL September 2026 §2.5 permits a selection list with zero items.
         let schema = r#"
         query($foo: Int) {}
         "#;

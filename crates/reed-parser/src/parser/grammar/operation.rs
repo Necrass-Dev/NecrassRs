@@ -81,7 +81,7 @@ mod test {
 
     #[test]
     fn it_accepts_an_operation_definition_with_a_description() {
-        // GraphQL September 2025 §2.4 permits descriptions on named operations.
+        // GraphQL September 2026 §2.4 permits descriptions on named operations.
         let input = "\"description\" query Example {}";
         let parser = Parser::new(input);
         let cst = parser.parse();
