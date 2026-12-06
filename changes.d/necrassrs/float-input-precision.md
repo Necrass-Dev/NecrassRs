@@ -1,3 +1,6 @@
+---
+priority: -10
+---
  -  Fixed a `Float` argument reaching the resolver as a double next to the
     written number, whether it was a literal or a variable; for example,
     `9007199254740991.0` arrived as `9007199254740990.0`. Float inputs now

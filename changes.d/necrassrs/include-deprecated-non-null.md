@@ -1,3 +1,6 @@
+---
+priority: -10
+---
  -  Fixed requests that pass `null` to `includeDeprecated` on
     `__Type.enumValues`, `__Type.inputFields`, `__Field.args`, or
     `__Directive.args`. Validation now rejects them, as it already did for
