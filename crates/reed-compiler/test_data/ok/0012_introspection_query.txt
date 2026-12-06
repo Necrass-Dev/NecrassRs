@@ -320,7 +320,7 @@ ExecutableDocument {
                                                     selections: [
                                                         Field(
                                                             178..182 @14 Field {
-                                                                definition: 4295..4308 @1 FieldDefinition {
+                                                                definition: 4298..4311 @1 FieldDefinition {
                                                                     description: None,
                                                                     name: "name",
                                                                     arguments: [],
@@ -342,7 +342,7 @@ ExecutableDocument {
                                                         ),
                                                         Field(
                                                             189..200 @14 Field {
-                                                                definition: 4311..4330 @1 FieldDefinition {
+                                                                definition: 4314..4333 @1 FieldDefinition {
                                                                     description: None,
                                                                     name: "description",
                                                                     arguments: [],
@@ -364,7 +364,7 @@ ExecutableDocument {
                                                         ),
                                                         Field(
                                                             207..216 @14 Field {
-                                                                definition: 4333..4367 @1 FieldDefinition {
+                                                                definition: 4336..4370 @1 FieldDefinition {
                                                                     description: None,
                                                                     name: "locations",
                                                                     arguments: [],
@@ -388,18 +388,18 @@ ExecutableDocument {
                                                         ),
                                                         Field(
                                                             223..259 @14 Field {
-                                                                definition: 4370..4428 @1 FieldDefinition {
+                                                                definition: 4373..4432 @1 FieldDefinition {
                                                                     description: None,
                                                                     name: "args",
                                                                     arguments: [
-                                                                        4375..4409 @1 InputValueDefinition {
+                                                                        4378..4413 @1 InputValueDefinition {
                                                                             description: None,
                                                                             name: "includeDeprecated",
-                                                                            ty: 4394..4401 @1 Named(
+                                                                            ty: 4397..4405 @1 NonNullNamed(
                                                                                 "Boolean",
                                                                             ),
                                                                             default_value: Some(
-                                                                                4404..4409 @1 Boolean(
+                                                                                4408..4413 @1 Boolean(
                                                                                     false,
                                                                                 ),
                                                                             ),
@@ -561,7 +561,7 @@ ExecutableDocument {
                                 selections: [
                                     Field(
                                         370..374 @14 Field {
-                                            definition: 3018..3031 @1 FieldDefinition {
+                                            definition: 3020..3033 @1 FieldDefinition {
                                                 description: None,
                                                 name: "name",
                                                 arguments: [],
@@ -583,7 +583,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         379..390 @14 Field {
-                                            definition: 3034..3053 @1 FieldDefinition {
+                                            definition: 3036..3055 @1 FieldDefinition {
                                                 description: None,
                                                 name: "description",
                                                 arguments: [],
@@ -605,18 +605,18 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         395..427 @14 Field {
-                                            definition: 3056..3114 @1 FieldDefinition {
+                                            definition: 3058..3117 @1 FieldDefinition {
                                                 description: None,
                                                 name: "args",
                                                 arguments: [
-                                                    3061..3095 @1 InputValueDefinition {
+                                                    3063..3098 @1 InputValueDefinition {
                                                         description: None,
                                                         name: "includeDeprecated",
-                                                        ty: 3080..3087 @1 Named(
+                                                        ty: 3082..3090 @1 NonNullNamed(
                                                             "Boolean",
                                                         ),
                                                         default_value: Some(
-                                                            3090..3095 @1 Boolean(
+                                                            3093..3098 @1 Boolean(
                                                                 false,
                                                             ),
                                                         ),
@@ -650,7 +650,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         432..461 @14 Field {
-                                            definition: 3117..3130 @1 FieldDefinition {
+                                            definition: 3120..3133 @1 FieldDefinition {
                                                 description: None,
                                                 name: "type",
                                                 arguments: [],
@@ -679,7 +679,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         466..478 @14 Field {
-                                            definition: 3133..3155 @1 FieldDefinition {
+                                            definition: 3136..3158 @1 FieldDefinition {
                                                 description: None,
                                                 name: "isDeprecated",
                                                 arguments: [],
@@ -701,7 +701,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         483..500 @14 Field {
-                                            definition: 3158..3183 @1 FieldDefinition {
+                                            definition: 3161..3186 @1 FieldDefinition {
                                                 description: None,
                                                 name: "deprecationReason",
                                                 arguments: [],
@@ -727,18 +727,18 @@ ExecutableDocument {
                     ),
                     Field(
                         507..542 @14 Field {
-                            definition: 1838..1902 @1 FieldDefinition {
+                            definition: 1839..1904 @1 FieldDefinition {
                                 description: None,
                                 name: "inputFields",
                                 arguments: [
-                                    1850..1884 @1 InputValueDefinition {
+                                    1851..1886 @1 InputValueDefinition {
                                         description: None,
                                         name: "includeDeprecated",
-                                        ty: 1869..1876 @1 Named(
+                                        ty: 1870..1878 @1 NonNullNamed(
                                             "Boolean",
                                         ),
                                         default_value: Some(
-                                            1879..1884 @1 Boolean(
+                                            1881..1886 @1 Boolean(
                                                 false,
                                             ),
                                         ),
@@ -803,18 +803,18 @@ ExecutableDocument {
                     ),
                     Field(
                         579..684 @14 Field {
-                            definition: 1718..1780 @1 FieldDefinition {
+                            definition: 1718..1781 @1 FieldDefinition {
                                 description: None,
                                 name: "enumValues",
                                 arguments: [
-                                    1729..1763 @1 InputValueDefinition {
+                                    1729..1764 @1 InputValueDefinition {
                                         description: None,
                                         name: "includeDeprecated",
-                                        ty: 1748..1755 @1 Named(
+                                        ty: 1748..1756 @1 NonNullNamed(
                                             "Boolean",
                                         ),
                                         default_value: Some(
-                                            1758..1763 @1 Boolean(
+                                            1759..1764 @1 Boolean(
                                                 false,
                                             ),
                                         ),
@@ -845,7 +845,7 @@ ExecutableDocument {
                                 selections: [
                                     Field(
                                         621..625 @14 Field {
-                                            definition: 3804..3817 @1 FieldDefinition {
+                                            definition: 3807..3820 @1 FieldDefinition {
                                                 description: None,
                                                 name: "name",
                                                 arguments: [],
@@ -867,7 +867,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         630..641 @14 Field {
-                                            definition: 3820..3839 @1 FieldDefinition {
+                                            definition: 3823..3842 @1 FieldDefinition {
                                                 description: None,
                                                 name: "description",
                                                 arguments: [],
@@ -889,7 +889,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         646..658 @14 Field {
-                                            definition: 3842..3864 @1 FieldDefinition {
+                                            definition: 3845..3867 @1 FieldDefinition {
                                                 description: None,
                                                 name: "isDeprecated",
                                                 arguments: [],
@@ -911,7 +911,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         663..680 @14 Field {
-                                            definition: 3867..3892 @1 FieldDefinition {
+                                            definition: 3870..3895 @1 FieldDefinition {
                                                 description: None,
                                                 name: "deprecationReason",
                                                 arguments: [],
@@ -977,7 +977,7 @@ ExecutableDocument {
                 selections: [
                     Field(
                         764..768 @14 Field {
-                            definition: 3383..3396 @1 FieldDefinition {
+                            definition: 3386..3399 @1 FieldDefinition {
                                 description: None,
                                 name: "name",
                                 arguments: [],
@@ -999,7 +999,7 @@ ExecutableDocument {
                     ),
                     Field(
                         771..782 @14 Field {
-                            definition: 3399..3418 @1 FieldDefinition {
+                            definition: 3402..3421 @1 FieldDefinition {
                                 description: None,
                                 name: "description",
                                 arguments: [],
@@ -1021,7 +1021,7 @@ ExecutableDocument {
                     ),
                     Field(
                         785..804 @14 Field {
-                            definition: 3421..3434 @1 FieldDefinition {
+                            definition: 3424..3437 @1 FieldDefinition {
                                 description: None,
                                 name: "type",
                                 arguments: [],
@@ -1050,9 +1050,9 @@ ExecutableDocument {
                     ),
                     Field(
                         807..819 @14 Field {
-                            definition: 3437..3541 @1 FieldDefinition {
+                            definition: 3440..3544 @1 FieldDefinition {
                                 description: Some(
-                                    3437..3518 @1 "A GraphQL-formatted string representing the default value for this input value.",
+                                    3440..3521 @1 "A GraphQL-formatted string representing the default value for this input value.",
                                 ),
                                 name: "defaultValue",
                                 arguments: [],
@@ -1127,7 +1127,7 @@ ExecutableDocument {
                     ),
                     Field(
                         867..1263 @14 Field {
-                            definition: 1965..1979 @1 FieldDefinition {
+                            definition: 1967..1981 @1 FieldDefinition {
                                 description: None,
                                 name: "ofType",
                                 arguments: [],
@@ -1190,7 +1190,7 @@ ExecutableDocument {
                                     ),
                                     Field(
                                         898..1259 @14 Field {
-                                            definition: 1965..1979 @1 FieldDefinition {
+                                            definition: 1967..1981 @1 FieldDefinition {
                                                 description: None,
                                                 name: "ofType",
                                                 arguments: [],
@@ -1253,7 +1253,7 @@ ExecutableDocument {
                                                     ),
                                                     Field(
                                                         935..1253 @14 Field {
-                                                            definition: 1965..1979 @1 FieldDefinition {
+                                                            definition: 1967..1981 @1 FieldDefinition {
                                                                 description: None,
                                                                 name: "ofType",
                                                                 arguments: [],
@@ -1316,7 +1316,7 @@ ExecutableDocument {
                                                                     ),
                                                                     Field(
                                                                         978..1245 @14 Field {
-                                                                            definition: 1965..1979 @1 FieldDefinition {
+                                                                            definition: 1967..1981 @1 FieldDefinition {
                                                                                 description: None,
                                                                                 name: "ofType",
                                                                                 arguments: [],
@@ -1379,7 +1379,7 @@ ExecutableDocument {
                                                                                     ),
                                                                                     Field(
                                                                                         1027..1235 @14 Field {
-                                                                                            definition: 1965..1979 @1 FieldDefinition {
+                                                                                            definition: 1967..1981 @1 FieldDefinition {
                                                                                                 description: None,
                                                                                                 name: "ofType",
                                                                                                 arguments: [],
@@ -1442,7 +1442,7 @@ ExecutableDocument {
                                                                                                     ),
                                                                                                     Field(
                                                                                                         1082..1223 @14 Field {
-                                                                                                            definition: 1965..1979 @1 FieldDefinition {
+                                                                                                            definition: 1967..1981 @1 FieldDefinition {
                                                                                                                 description: None,
                                                                                                                 name: "ofType",
                                                                                                                 arguments: [],
@@ -1505,7 +1505,7 @@ ExecutableDocument {
                                                                                                                     ),
                                                                                                                     Field(
                                                                                                                         1143..1209 @14 Field {
-                                                                                                                            definition: 1965..1979 @1 FieldDefinition {
+                                                                                                                            definition: 1967..1981 @1 FieldDefinition {
                                                                                                                                 description: None,
                                                                                                                                 name: "ofType",
                                                                                                                                 arguments: [],

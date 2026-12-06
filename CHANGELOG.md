@@ -41,6 +41,11 @@ To be released.
     when a variable definition had a description. These requests now
     parse as GraphQL September 2026 requires; a variable description has
     no effect on execution. [[#106]]
+ -  Fixed requests that pass `null` to `includeDeprecated` on
+    `__Type.enumValues`, `__Type.inputFields`, `__Field.args`, or
+    `__Directive.args`. Validation now rejects them, as it already did for
+    `__Type.fields` and `__Schema.directives`, and introspection reports
+    these arguments as `Boolean!`. [[#106]]
 
 [#98]: https://github.com/Necrass-Dev/NecrassRs/issues/98
 [#106]: https://github.com/Necrass-Dev/NecrassRs/issues/106
@@ -101,6 +106,12 @@ To be released.
     `@include(if: $variable)` when the variable's value is null. The field
     is now excluded, as GraphQL September 2026 requires, and
     `@skip(if: $variable)` with a null value still keeps it. [[#106]]
+ -  Fixed the `includeDeprecated` argument of `__Type.enumValues`,
+    `__Type.inputFields`, `__Field.args`, and `__Directive.args`, which was a
+    nullable `Boolean`. All six `includeDeprecated` arguments are now
+    `Boolean! = false` as GraphQL September 2026 specifies, so validation
+    rejects an explicit `null` and introspection reports the argument as
+    non-null. [[#106]]
 
 [#124]: https://github.com/Necrass-Dev/NecrassRs/issues/124
 

@@ -414,11 +414,10 @@ impl ObjectValue for InputValueResolver<'_> {
     }
 }
 
-/// Although it should be non-null, the `includeDeprecated: Boolean = false` argument is nullable
+/// Reads the coerced `includeDeprecated: Boolean! = false` argument.
 fn include_deprecated(args: &JsonMap) -> bool {
-    match &args["includeDeprecated"] {
-        serde_json_bytes::Value::Bool(b) => *b,
-        serde_json_bytes::Value::Null => false,
-        _ => unreachable!(),
-    }
+    matches!(
+        args["includeDeprecated"],
+        serde_json_bytes::Value::Bool(true)
+    )
 }
