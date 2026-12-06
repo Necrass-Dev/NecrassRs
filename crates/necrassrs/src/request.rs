@@ -24,6 +24,7 @@ pub struct Request {
     document: String,
     operation_name: Option<String>,
     variables: JsonMap,
+    mutations_allowed: bool,
 }
 
 impl Request {
@@ -33,6 +34,7 @@ impl Request {
             document: document.into(),
             operation_name: None,
             variables: JsonMap::default(),
+            mutations_allowed: true,
         }
     }
 
@@ -53,9 +55,33 @@ impl Request {
         self
     }
 
+    /// Sets whether the selected operation may be a mutation. Requests allow
+    /// mutations by default.
+    ///
+    /// When disallowed, execution parses and validates the document, selects the
+    /// operation, and rejects a mutation with a request error before coercing
+    /// variables or calling a resolver; [`Response::is_mutation_not_allowed`]
+    /// then returns `true`. HTTP adapters disallow mutations for GET requests,
+    /// because GraphQL over HTTP forbids executing a mutation over GET.
+    ///
+    /// [`Response::is_mutation_not_allowed`]: crate::Response::is_mutation_not_allowed
+    pub fn with_mutations_allowed(mut self, allowed: bool) -> Self {
+        self.mutations_allowed = allowed;
+        self
+    }
+
     /// Returns the selected operation type when syntax and operation selection are unambiguous.
     ///
     /// Schema validation and variable coercion remain part of execution.
+    ///
+    /// This parses the document again with the default parser settings, not the
+    /// `ExecutionOptions` used for execution, so it is only an estimate. Use
+    /// [`Request::with_mutations_allowed`] to keep a method from executing
+    /// mutations.
+    #[deprecated(
+        since = "0.4.12",
+        note = "parses with default parser settings; use `Request::with_mutations_allowed` to reject mutations"
+    )]
     pub fn operation_type(&self) -> Option<OperationType> {
         let document = Document::parse(self.document.as_str(), "request.graphql").ok()?;
         let mut operations = document.definitions.iter().filter_map(|definition| {
@@ -101,6 +127,7 @@ pub(crate) struct PreparedOperation {
 pub(crate) struct RequestError {
     pub(crate) errors: Vec<GraphQLError>,
     pub(crate) syntax_error: bool,
+    pub(crate) mutation_not_allowed: bool,
 }
 
 impl From<Vec<GraphQLError>> for RequestError {
@@ -108,6 +135,7 @@ impl From<Vec<GraphQLError>> for RequestError {
         Self {
             errors,
             syntax_error: false,
+            mutation_not_allowed: false,
         }
     }
 }
@@ -142,6 +170,7 @@ pub(crate) fn parse_request(
                 .map(|diagnostic| diagnostic.to_json())
                 .collect(),
             syntax_error: true,
+            mutation_not_allowed: false,
         })
 }
 
@@ -170,6 +199,25 @@ pub(crate) fn validate_request(
     Ok(PreparedOperation {
         document,
         operation,
+    })
+}
+
+/// Rejects the selected operation when it is a mutation that `request` does not allow.
+pub(crate) fn check_mutations_allowed(
+    request: &Request,
+    prepared: &PreparedOperation,
+) -> Result<(), RequestError> {
+    if request.mutations_allowed || prepared.operation.operation_type != OperationType::Mutation {
+        return Ok(());
+    }
+    Err(RequestError {
+        errors: vec![GraphQLError::new(
+            "Mutation operations are not allowed for this request.",
+            prepared.operation.location(),
+            &prepared.document.sources,
+        )],
+        syntax_error: false,
+        mutation_not_allowed: true,
     })
 }
 
@@ -338,6 +386,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn reports_only_an_unambiguously_selected_operation_type() {
         assert_eq!(
             Request::new("query First { first } mutation Second { second }")

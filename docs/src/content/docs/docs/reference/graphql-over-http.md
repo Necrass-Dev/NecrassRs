@@ -35,7 +35,7 @@ The following table maps implemented behavior to the released specification.
 | [§3 Serialization](https://http-spec.graphql.org/September2026/#sec-Serialization-Format), [§4.4 POST](https://http-spec.graphql.org/September2026/#sec-POST)                      | MUST support UTF-8 JSON POST requests                                           | Both adapters accept `Content-Type: application/json`, including `charset=utf-8`.                                                                                                   |
 | [§4.1 Request](https://http-spec.graphql.org/September2026/#sec-GraphQL-over-HTTP-Request), [§4.4.1 JSON encoding](https://http-spec.graphql.org/September2026/#sec-JSON-Encoding) | Required string `query`; typed optional fields; MUST ignore unknown properties  | Object envelopes are required. `operationName` is a string; `variables` and `extensions` are objects. Optional `null` values are treated as absent. Unknown properties are ignored. |
 | [§4.3 GET](https://http-spec.graphql.org/September2026/#sec-GET)                                                                                                                   | GET support is optional; supported GET requests MUST use URL-encoded parameters | Queries are supported on GET routes in the examples and starters. `variables` and `extensions` are JSON-encoded URL parameters. Empty optional parameters are treated as absent.    |
-| [§4.3 GET](https://http-spec.graphql.org/September2026/#sec-GET)                                                                                                                   | MUST NOT execute mutations via GET; 405 is recommended                          | Selected mutations are rejected before resolver dispatch with `405` and `Allow: POST`.                                                                                              |
+| [§4.3 GET](https://http-spec.graphql.org/September2026/#sec-GET)                                                                                                                   | MUST NOT execute mutations via GET; 405 is recommended                          | After parsing and validation, a selected mutation is rejected with `405`, `Allow: POST`, and GraphQL `errors` before variables are coerced or a resolver runs.                      |
 | [§5.1 Body](https://http-spec.graphql.org/September2026/#sec-Body)                                                                                                                 | MUST support GraphQL JSON responses and respect supported `Accept` priorities   | Both JSON representations are supported; see [Media types](#media-types).                                                                                                           |
 | [§5.4 Status codes](https://http-spec.graphql.org/September2026/#sec-Status-Codes)                                                                                                 | Distinguish request errors from execution results                               | Request errors use the applicable 4xx status. Execution results use 200 or 294 as described below.                                                                                  |
 
@@ -84,12 +84,21 @@ to UTF-8 and recommends explicitly indicating the encoding in responses.
 | Body exceeds configured JSON limit                                    | 413                   | Framework extraction error                        |
 | URI exceeds the parser limit in the HTTP/1.1 regression case          | Axum: 414; Actix: 400 | Framework parser error                            |
 | No acceptable response representation or malformed Accept             | 406                   | Empty HTTP error response                         |
-| Selected mutation over GET                                            | 405                   | Empty response, with `Allow: POST`                |
+| Selected mutation over GET                                            | 405                   | GraphQL `errors`, no `data`, with `Allow: POST`   |
 | Subscription sent to single-response JSON execution                   | 406                   | GraphQL `errors`, no `data`; no source is created |
 
 Request errors omit `data`. A completed execution can contain `data: null` after
 non-null propagation and still uses 294, not a request-error status. Resolver
 messages, locations, alias-aware paths, and error extensions are preserved.
+
+A GET request goes through the same steps, in the order of the
+[graphql-http](https://github.com/graphql/graphql-http/blob/main/src/handler.ts)
+reference implementation: an unacceptable `Accept` receives 406 before the
+document is read; the document is then parsed with the `ExecutionOptions` limits
+(400), validated with its operation selected (422), and only then is a selected
+mutation rejected with 405, before variables are coerced. A GET mutation that
+fails to parse or validate therefore receives 400 or 422, and one sent with only
+`Accept: text/event-stream` receives 406. Execution never runs a mutation over GET.
 
 ### HTTP 294 and compatibility
 
@@ -260,8 +269,9 @@ do not provide SSE framing or the `graphql-transport-ws` protocol. These remain
 separate work in [#32](https://github.com/Necrass-Dev/NecrassRs/issues/32) and
 [#31](https://github.com/Necrass-Dev/NecrassRs/issues/31). Subscriptions are outside
 the released HTTP specification's scope. Recognizing `text/event-stream` during
-negotiation does not provide an SSE transport: valid SSE-only requests are
-rejected with 406, and transport failures retain their status with an empty body.
+negotiation does not provide an SSE transport: valid SSE-only requests, including
+GET mutations, are rejected with 406, and transport failures retain their status
+with an empty body.
 See [Subscriptions](/docs/subscriptions/) for the implemented runtime behavior.
 
 ## Verification coverage

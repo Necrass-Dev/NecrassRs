@@ -11,8 +11,8 @@ use axum::{
     routing::{get, post},
 };
 use necrassrs::{
-    Dispatcher, FieldCoordinate, JsonMap, JsonValue, ResolvedValue, ResolverError,
-    ScalarLiteralMap, Schema, SourceStream, Valid, execute,
+    Dispatcher, ExecutionOptions, FieldCoordinate, JsonMap, JsonValue, ResolvedValue,
+    ResolverError, ScalarLiteralMap, Schema, SourceStream, Valid, execute, execute_with_options,
 };
 use necrassrs_axum::{GraphQLRequest, GraphQLResponse, graphiql_html, negotiate_response};
 use serde_json::{Value, json};
@@ -894,7 +894,7 @@ async fn unsupported_methods_preserve_405_regardless_of_accept() {
 }
 
 #[tokio::test]
-async fn sse_only_get_mutations_preserve_405_and_allow() {
+async fn sse_only_get_mutations_are_not_acceptable() {
     let (app, state) = contract_app();
     let mut observed = Vec::new();
     for accept in [
@@ -923,10 +923,122 @@ async fn sse_only_get_mutations_preserve_405_and_allow() {
     }
     assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
     assert_eq!(state.dispatcher.sources.load(Ordering::SeqCst), 0);
+    // Media type negotiation precedes the mutation check, as in graphql-http; a
+    // client that accepts JSON receives the 405 request error body.
     assert_eq!(
         observed,
-        vec![(StatusCode::METHOD_NOT_ALLOWED, true, true); 3]
+        vec![
+            (StatusCode::METHOD_NOT_ALLOWED, true, false),
+            (StatusCode::NOT_ACCEPTABLE, false, true),
+            (StatusCode::NOT_ACCEPTABLE, false, true),
+        ]
     );
+}
+
+/// Builds a GET target that carries `query` as its only parameter.
+fn get_target(query: &str) -> String {
+    let mut target = String::from("/graphql?query=");
+    for byte in query.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            target.push(char::from(byte));
+        } else {
+            target.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    target
+}
+
+/// Sends `query` over GET and returns the status, whether `Allow` lists POST, and the body.
+async fn get_query(app: &Router, query: &str) -> (StatusCode, bool, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            HttpRequest::get(get_target(query))
+                .header(header::ACCEPT, "application/json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let allows_post = response
+        .headers()
+        .get(header::ALLOW)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|method| method.trim() == "POST"));
+    let (status, _, body) = response_parts(response).await;
+    (status, allows_post, body)
+}
+
+#[tokio::test]
+async fn get_mutations_receive_405_with_a_request_error_after_validation() {
+    let (app, state) = contract_app();
+    for query in [
+        "mutation { hello(name: \"Sheri\") }",
+        // The mutation is rejected before its variables are coerced.
+        "mutation($name: String!) { hello(name: $name) }",
+    ] {
+        let (status, allows_post, body) = get_query(&app, query).await;
+        assert_eq!(
+            (status, allows_post),
+            (StatusCode::METHOD_NOT_ALLOWED, true),
+            "{query}"
+        );
+        assert!(body.get("data").is_none(), "{query}: {body}");
+        assert!(
+            body["errors"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty()),
+            "{query}: {body}"
+        );
+    }
+    // Syntax and validation errors keep their own statuses.
+    for (query, expected) in [
+        ("mutation {", StatusCode::BAD_REQUEST),
+        ("mutation { missing }", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let (status, allows_post, body) = get_query(&app, query).await;
+        assert_eq!((status, allows_post), (expected, false), "{query}");
+        assert!(body.get("data").is_none(), "{query}: {body}");
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn get_mutations_over_the_configured_token_limit_are_syntax_errors() {
+    let (_, state) = contract_app();
+    let options = ExecutionOptions {
+        token_limit: 4,
+        ..ExecutionOptions::default()
+    };
+    let app = Router::new()
+        .route(
+            "/graphql",
+            get(
+                move |State(state): State<Arc<AppState>>,
+                      GraphQLRequest(request): GraphQLRequest| async move {
+                    let context = Context {
+                        prefix: "Hello".to_owned(),
+                    };
+                    GraphQLResponse(
+                        execute_with_options(
+                            &state.schema,
+                            &request,
+                            &state.dispatcher,
+                            &context,
+                            options,
+                        )
+                        .await,
+                    )
+                },
+            ),
+        )
+        .with_state(state.clone());
+
+    let (status, allows_post, body) = get_query(&app, "mutation { hello(name: \"Sheri\") }").await;
+
+    assert_eq!((status, allows_post), (StatusCode::BAD_REQUEST, false));
+    assert!(body.get("data").is_none(), "{body}");
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

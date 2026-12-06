@@ -155,7 +155,7 @@ pub fn check_method_and_transport_errors(address: SocketAddr) {
     );
     assert_eq!(
         (observed, uri_status),
-        (vec![(405, true, true); 2], 414),
+        (vec![(405, true, true), (406, false, true)], 414),
         "HEAD, SSE-only GET mutation, and oversized URI (HTTP candidate 3903e680, Status Codes)"
     );
 }
