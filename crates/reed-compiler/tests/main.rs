@@ -21,6 +21,7 @@ mod parser;
 mod response_node_limit;
 mod result_coercion;
 mod schema;
+mod schema_validation_rules;
 mod serde;
 mod validation;
 mod variable_coercion;
