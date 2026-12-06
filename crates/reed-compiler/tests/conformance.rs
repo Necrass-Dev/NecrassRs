@@ -5,7 +5,7 @@ use reed_compiler::{
 };
 use serde_json::{json, Value};
 
-fn introspect(schema: &Valid<Schema>, query: &str) -> Value {
+pub(crate) fn introspect(schema: &Valid<Schema>, query: &str) -> Value {
     let document = ExecutableDocument::parse_and_validate(schema, query, "request.graphql")
         .expect("the introspection document must be valid");
     let operation = document.operations.get(None).unwrap();
