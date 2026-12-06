@@ -4,7 +4,7 @@ use actix_web::{
     App, Error, HttpRequest,
     body::MessageBody,
     dev::{ServiceFactory, ServiceRequest, ServiceResponse},
-    http::{Method, StatusCode, header},
+    http::{Method, StatusCode, header, header::HeaderMap},
     test, web,
 };
 use necrassrs::{
@@ -471,7 +471,8 @@ async fn graphql_syntax_errors_return_400_without_data() {
 
 #[actix_web::test]
 async fn validation_operation_selection_and_variable_errors_return_422() {
-    let app = test::init_service(app()).await;
+    let state = contract_state();
+    let app = test::init_service(contract_app(state.clone())).await;
     for body in [
         json!({ "query": "{ missing }" }),
         json!({ "query": "query A { hello(name: \"Sheri\") } query B { hello(name: \"Sheri\") }" }),
@@ -492,6 +493,8 @@ async fn validation_operation_selection_and_variable_errors_return_422() {
             "{body}"
         );
     }
+    // Neither an undetermined operation nor failed variable coercion reaches a resolver.
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
 }
 
 #[actix_web::test]
@@ -566,12 +569,15 @@ async fn negotiates_graphql_response_media_type() {
 }
 
 #[actix_web::test]
-async fn malformed_json_returns_400() {
+async fn unparseable_json_bodies_return_400() {
     let app = test::init_service(app()).await;
-    let req = request("POST", Some("application/json"), None, "{").to_request();
-    let response = test::call_service(&app, req).await;
-    let (status, _, _) = response_parts(response).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Truncated JSON, an empty body, and invalid UTF-8 outside and inside a string.
+    for body in [&b"{"[..], b"", b"\xff", b"{\"query\":\"\xff\"}"] {
+        let req = request("POST", Some("application/json"), None, body).to_request();
+        let response = test::call_service(&app, req).await;
+        let (status, _, _) = response_parts(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    }
 }
 
 #[actix_web::test]
@@ -777,19 +783,25 @@ async fn execution_status_and_body_follow_the_negotiated_json_contract() {
 }
 
 #[actix_web::test]
-async fn array_envelopes_are_rejected_before_dispatch() {
+async fn non_object_envelopes_are_rejected_before_dispatch() {
     let state = contract_state();
     let app = test::init_service(contract_app(state.clone())).await;
-    let body = json!(["{ hello(name: \"Sheri\") }", null, null]).to_string();
-    let req = request_at("/graphql", "POST", Some("application/json"), None, body)
-        .insert_header((header::ACCEPT, "application/json"))
-        .to_request();
-    let response = test::call_service(&app, req).await;
-    let (status, _, _) = response_parts(response).await;
-    assert_eq!(
-        (status, state.dispatcher.calls.load(Ordering::SeqCst)),
-        (StatusCode::UNPROCESSABLE_ENTITY, 0)
-    );
+    for body in [
+        json!(["{ hello(name: \"Sheri\") }", null, null]),
+        json!("{ hello(name: \"Sheri\") }"),
+        json!(3),
+        json!(true),
+        Value::Null,
+    ] {
+        let req = request("POST", Some("application/json"), None, body.to_string()).to_request();
+        let response = test::call_service(&app, req).await;
+        let (status, _, _) = response_parts(response).await;
+        assert_eq!(
+            (status, state.dispatcher.calls.load(Ordering::SeqCst)),
+            (StatusCode::UNPROCESSABLE_ENTITY, 0),
+            "{body}"
+        );
+    }
 }
 
 #[actix_web::test]
@@ -912,6 +924,12 @@ async fn request_errors_preserve_status_and_negotiated_json() {
             "application/graphql-response+json",
         ),
         ("application/json", "application/graphql-response+json"),
+        // Section 5.1 treats a request that accepts only legacy JSON as accepting
+        // GraphQL JSON, relabeling only 2xx responses, even after an explicit q=0.
+        (
+            "application/graphql-response+json;q=0, application/json",
+            "application/graphql-response+json",
+        ),
         (
             "application/json;q=1, application/graphql-response+json;q=0.1",
             "application/json",
@@ -1179,4 +1197,268 @@ async fn sse_only_transport_failures_preserve_status_with_an_empty_body() {
         assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
         assert_eq!(state.dispatcher.sources.load(Ordering::SeqCst), 0);
     }
+}
+
+/// Returns the status, headers, and raw body of a response.
+async fn raw_parts<B: MessageBody>(
+    response: ServiceResponse<B>,
+) -> (StatusCode, HeaderMap, web::Bytes) {
+    let (status, headers) = (response.status(), response.headers().clone());
+    (status, headers, test::read_body(response).await)
+}
+
+/// Builds a GET or POST request for `query` with the given `Accept` value.
+fn query_request(method: &str, accept: &str, query: &str) -> test::TestRequest {
+    if method == "GET" {
+        test::TestRequest::get().uri(&get_target(query))
+    } else {
+        request(
+            "POST",
+            Some("application/json"),
+            None,
+            json!({ "query": query }).to_string(),
+        )
+    }
+    .insert_header((header::ACCEPT, accept))
+}
+
+fn content_type(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::CONTENT_TYPE)
+        .map(|value| value.to_str().unwrap().split(';').next().unwrap().trim())
+}
+
+#[actix_web::test]
+async fn get_without_query_or_with_non_object_parameters_returns_422_before_dispatch() {
+    let state = contract_state();
+    let app = test::init_service(contract_app(state.clone())).await;
+    let target = get_target("{ hello(name: \"Sheri\") }");
+    let accepted = format!("{target}&variables=%7B%7D&extensions=%7B%22trace%22%3Atrue%7D");
+    let (status, _, body) =
+        raw_parts(test::call_service(&app, query_request_at(&accepted).to_request()).await).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    state.dispatcher.calls.store(0, Ordering::SeqCst);
+
+    let mut cases = vec![
+        ("/graphql".to_owned(), "missing field `query`"),
+        (
+            "/graphql?operationName=A&variables=%7B%7D".to_owned(),
+            "missing field `query`",
+        ),
+    ];
+    for parameter in ["variables", "extensions"] {
+        for (value, diagnostic) in [
+            ("%5B%5D", "invalid type: sequence, expected a map"),
+            ("3", "invalid type: integer `3`, expected a map"),
+            ("%22x%22", "invalid type: string \"x\", expected a map"),
+            ("true", "invalid type: boolean `true`, expected a map"),
+            ("%7B", "EOF while parsing an object"),
+        ] {
+            cases.push((format!("{target}&{parameter}={value}"), diagnostic));
+        }
+    }
+    for (target, diagnostic) in cases {
+        let (status, headers, body) =
+            raw_parts(test::call_service(&app, query_request_at(&target).to_request()).await).await;
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(
+            (status, content_type(&headers)),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some("text/plain")),
+            "{target}"
+        );
+        assert!(body.contains(diagnostic), "{target}: {body}");
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
+}
+
+fn query_request_at(target: &str) -> test::TestRequest {
+    test::TestRequest::get()
+        .uri(target)
+        .insert_header((header::ACCEPT, "application/json"))
+}
+
+#[actix_web::test]
+async fn post_accepts_a_utf8_charset_and_decodes_non_ascii_text() {
+    let state = contract_state();
+    let app = test::init_service(contract_app(state.clone())).await;
+    let payload = json!({
+        "query": "query($name: String!) { a: hello(name: $name) b: hello(name: \"Ünïcödé 名探偵 🔍\") }",
+        "variables": { "name": "立花シェリー" },
+    })
+    .to_string();
+    assert!(!payload.is_ascii());
+    for content_type in [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/json;charset=UTF-8",
+    ] {
+        let req = request("POST", Some(content_type), None, payload.clone()).to_request();
+        let (status, _, body) = response_parts(test::call_service(&app, req).await).await;
+        assert_eq!(status, StatusCode::OK, "{content_type}");
+        assert_eq!(
+            body,
+            json!({ "data": { "a": "Hello, 立花シェリー", "b": "Hello, Ünïcödé 名探偵 🔍" } }),
+            "{content_type}"
+        );
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 6);
+}
+
+#[actix_web::test]
+async fn accept_media_types_and_parameter_names_match_case_insensitively() {
+    use necrassrs_http::{GRAPHQL_JSON, JSON};
+
+    // The lowercase forms are covered by negotiates_graphql_response_media_type.
+    let app = test::init_service(contract_app(contract_state())).await;
+    for (accept, expected) in [
+        ("APPLICATION/GRAPHQL-RESPONSE+JSON", GRAPHQL_JSON),
+        ("Application/Json", JSON),
+        (
+            "application/graphql-response+json;Q=0.5, application/json;Q=1",
+            JSON,
+        ),
+        (
+            "Application/GraphQL-Response+JSON;Q=0, APPLICATION/JSON",
+            JSON,
+        ),
+        ("application/json;CHARSET=UTF-8", JSON),
+    ] {
+        let request = query_request("POST", accept, "{ hello(name: \"Sheri\") }");
+        let (status, headers, body) =
+            raw_parts(test::call_service(&app, request.to_request()).await).await;
+        assert_eq!(
+            (status, content_type(&headers)),
+            (StatusCode::OK, Some(expected)),
+            "{accept}"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({ "data": { "hello": "Hello, Sheri" } })
+        );
+    }
+}
+
+#[actix_web::test]
+async fn malformed_accept_headers_return_406_before_dispatch() {
+    let state = contract_state();
+    let app = test::init_service(contract_app(state.clone())).await;
+    let query = "{ hello(name: \"Sheri\") }";
+    for method in ["GET", "POST"] {
+        let (status, _, _) = raw_parts(
+            test::call_service(
+                &app,
+                query_request(method, "application/json;q=0.5", query).to_request(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{method}");
+    }
+    state.dispatcher.calls.store(0, Ordering::SeqCst);
+    for method in ["GET", "POST"] {
+        for accept in [
+            "application/json;q=0.5;q=1",
+            "application/json;q=1;q=1",
+            "application/json, text/html;q=0;q=0",
+            "application/json;q=2",
+            "application/json;q=high",
+            "application/",
+        ] {
+            let (status, headers, body) = raw_parts(
+                test::call_service(&app, query_request(method, accept, query).to_request()).await,
+            )
+            .await;
+            assert_eq!(
+                (status, content_type(&headers), body.as_ref()),
+                (StatusCode::NOT_ACCEPTABLE, None, &b""[..]),
+                "{method} {accept}"
+            );
+            assert_eq!(headers.get(header::VARY).unwrap(), "Accept");
+        }
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
+}
+
+#[actix_web::test]
+async fn extraction_errors_do_not_use_the_graphql_response_media_type() {
+    use necrassrs_http::GRAPHQL_JSON;
+
+    let state = contract_state();
+    let app = test::init_service(contract_app(state.clone())).await;
+    let valid = json!({ "query": "{ hello(name: \"Sheri\") }" }).to_string();
+    let oversized = vec![b' '; 2 * 1024 * 1024 + 1];
+    let variables = format!("{}&variables=%5B%5D", get_target("{ __typename }"));
+    for accept in [
+        GRAPHQL_JSON,
+        "application/json",
+        "application/graphql-response+json;q=0, application/json",
+    ] {
+        for (method, target, request_type, body, expected) in [
+            (
+                "POST",
+                "/graphql",
+                Some("application/json"),
+                b"{".to_vec(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "POST",
+                "/graphql",
+                Some("text/plain"),
+                valid.clone().into_bytes(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            // The Axum adapter's unit tests cover a missing Content-Type at the extractor.
+            (
+                "POST",
+                "/graphql",
+                None,
+                valid.clone().into_bytes(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "POST",
+                "/graphql",
+                Some("application/json"),
+                oversized.clone(),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                "POST",
+                "/graphql",
+                Some("application/json"),
+                b"{}".to_vec(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "GET",
+                "/graphql",
+                None,
+                Vec::new(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "GET",
+                variables.as_str(),
+                None,
+                Vec::new(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let request = request_at(target, method, request_type, None, body)
+                .insert_header((header::ACCEPT, accept));
+            let (status, headers, _) =
+                raw_parts(test::call_service(&app, request.to_request()).await).await;
+            assert_eq!(
+                status, expected,
+                "{accept}: {method} {target} {request_type:?}"
+            );
+            assert_ne!(
+                content_type(&headers),
+                Some(GRAPHQL_JSON),
+                "{accept}: {method} {target} {request_type:?}"
+            );
+        }
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
 }
