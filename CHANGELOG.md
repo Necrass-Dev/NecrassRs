@@ -101,6 +101,11 @@ To be released.
     9007199254740991 (2^53 − 1) upward, including `i64::MAX`, were
     rejected. Only a value that overflows to infinity is rejected now.
     [[#106], [#122]]
+ -  Changed how strings are printed. Quoted strings now escape U+007F to
+    U+009F like U+0000 to U+001F, and a description that contains a control
+    character other than a line feed or tab is printed as an escaped quoted
+    string instead of a block string, which printed the character raw. GraphQL
+    September 2026 recommends escape sequences for both ranges. [[#120]]
  -  Fixed `Float` input coercion producing a double next to the written
     number, for variables and for literals; for example,
     `9007199254740991.0` became `9007199254740990.0`. reed-compiler now
@@ -128,6 +133,7 @@ To be released.
     validation now reports that the subscription must select exactly one root
     field, unless building the document already reported an error. [[#106]]
 
+[#120]: https://github.com/Necrass-Dev/NecrassRs/issues/120
 [#124]: https://github.com/Necrass-Dev/NecrassRs/issues/124
 
 ### reed-parser

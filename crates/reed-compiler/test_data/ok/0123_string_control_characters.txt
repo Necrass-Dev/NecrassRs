@@ -1,0 +1,283 @@
+Schema {
+    sources: {
+        1: SourceFile {
+            path: "built_in.graphql",
+            source_text: include_str!("built_in.graphql"),
+        },
+        52: SourceFile {
+            path: "0123_string_control_characters.graphql",
+            source_text: "\"Schema description with U+0001: a\\u0001b\"\nschema {\n  query: Query\n}\n\ntype Query {\n  \"U+0001: a\\u0001b\"\n  f1(arg: String = \"U+0001: a\\u0001b\"): Int\n\n  \"U+001F: a\\u001Fb\"\n  f2(arg: String = \"U+001F: a\\u001Fb\"): Int\n\n  \"U+007F: a\\u007Fb\"\n  f3(arg: String = \"U+007F: a\\u007Fb\"): Int\n\n  \"U+0085: a\\u0085b\"\n  f4(arg: String = \"U+0085: a\\u0085b\"): Int\n\n  \"U+009F: a\\u009Fb\"\n  f5(arg: String = \"U+009F: a\\u009Fb\"): Int\n\n  \"Multi-line with U+0080:\\na\\u0080b\"\n  f6: Int\n\n  \"U+00A0 is not a control character: a\\u00A0b\"\n  f7(arg: String = \"a\\u00A0b\"): Int\n\n  \"No control character\"\n  f8: Int\n\n  \"Multi-line\\nwithout control characters\"\n  f9: Int\n}\n",
+        },
+    },
+    schema_definition: 0..68 @52 SchemaDefinition {
+        description: Some(
+            0..42 @52 "Schema description with U+0001: a\u{1}b",
+        ),
+        directives: [],
+        query: Some(
+            ComponentName {
+                origin: Definition,
+                name: "Query",
+            },
+        ),
+        mutation: None,
+        subscription: None,
+    },
+    directive_definitions: {
+        "skip": built_in_directive!("skip"),
+        "include": built_in_directive!("include"),
+        "deprecated": built_in_directive!("deprecated"),
+        "specifiedBy": built_in_directive!("specifiedBy"),
+        "oneOf": built_in_directive!("oneOf"),
+    },
+    types: {
+        "__Schema": built_in_type!("__Schema"),
+        "__Type": built_in_type!("__Type"),
+        "__TypeKind": built_in_type!("__TypeKind"),
+        "__Field": built_in_type!("__Field"),
+        "__InputValue": built_in_type!("__InputValue"),
+        "__EnumValue": built_in_type!("__EnumValue"),
+        "__Directive": built_in_type!("__Directive"),
+        "__DirectiveLocation": built_in_type!("__DirectiveLocation"),
+        "Int": built_in_type!("Int"),
+        "String": built_in_type!("String"),
+        "Boolean": built_in_type!("Boolean"),
+        "Query": Object(
+            70..637 @52 ObjectType {
+                description: None,
+                name: "Query",
+                implements_interfaces: {},
+                directives: [],
+                fields: {
+                    "f1": Component {
+                        origin: Definition,
+                        node: 85..147 @52 FieldDefinition {
+                            description: Some(
+                                85..103 @52 "U+0001: a\u{1}b",
+                            ),
+                            name: "f1",
+                            arguments: [
+                                109..141 @52 InputValueDefinition {
+                                    description: None,
+                                    name: "arg",
+                                    ty: 114..120 @52 Named(
+                                        "String",
+                                    ),
+                                    default_value: Some(
+                                        123..141 @52 String(
+                                            "U+0001: a\u{1}b",
+                                        ),
+                                    ),
+                                    directives: [],
+                                },
+                            ],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f2": Component {
+                        origin: Definition,
+                        node: 151..213 @52 FieldDefinition {
+                            description: Some(
+                                151..169 @52 "U+001F: a\u{1f}b",
+                            ),
+                            name: "f2",
+                            arguments: [
+                                175..207 @52 InputValueDefinition {
+                                    description: None,
+                                    name: "arg",
+                                    ty: 180..186 @52 Named(
+                                        "String",
+                                    ),
+                                    default_value: Some(
+                                        189..207 @52 String(
+                                            "U+001F: a\u{1f}b",
+                                        ),
+                                    ),
+                                    directives: [],
+                                },
+                            ],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f3": Component {
+                        origin: Definition,
+                        node: 217..279 @52 FieldDefinition {
+                            description: Some(
+                                217..235 @52 "U+007F: a\u{7f}b",
+                            ),
+                            name: "f3",
+                            arguments: [
+                                241..273 @52 InputValueDefinition {
+                                    description: None,
+                                    name: "arg",
+                                    ty: 246..252 @52 Named(
+                                        "String",
+                                    ),
+                                    default_value: Some(
+                                        255..273 @52 String(
+                                            "U+007F: a\u{7f}b",
+                                        ),
+                                    ),
+                                    directives: [],
+                                },
+                            ],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f4": Component {
+                        origin: Definition,
+                        node: 283..345 @52 FieldDefinition {
+                            description: Some(
+                                283..301 @52 "U+0085: a\u{85}b",
+                            ),
+                            name: "f4",
+                            arguments: [
+                                307..339 @52 InputValueDefinition {
+                                    description: None,
+                                    name: "arg",
+                                    ty: 312..318 @52 Named(
+                                        "String",
+                                    ),
+                                    default_value: Some(
+                                        321..339 @52 String(
+                                            "U+0085: a\u{85}b",
+                                        ),
+                                    ),
+                                    directives: [],
+                                },
+                            ],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f5": Component {
+                        origin: Definition,
+                        node: 349..411 @52 FieldDefinition {
+                            description: Some(
+                                349..367 @52 "U+009F: a\u{9f}b",
+                            ),
+                            name: "f5",
+                            arguments: [
+                                373..405 @52 InputValueDefinition {
+                                    description: None,
+                                    name: "arg",
+                                    ty: 378..384 @52 Named(
+                                        "String",
+                                    ),
+                                    default_value: Some(
+                                        387..405 @52 String(
+                                            "U+009F: a\u{9f}b",
+                                        ),
+                                    ),
+                                    directives: [],
+                                },
+                            ],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f6": Component {
+                        origin: Definition,
+                        node: 415..460 @52 FieldDefinition {
+                            description: Some(
+                                415..450 @52 "Multi-line with U+0080:\na\u{80}b",
+                            ),
+                            name: "f6",
+                            arguments: [],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f7": Component {
+                        origin: Definition,
+                        node: 464..545 @52 FieldDefinition {
+                            description: Some(
+                                464..509 @52 "U+00A0 is not a control character: a\u{a0}b",
+                            ),
+                            name: "f7",
+                            arguments: [
+                                515..539 @52 InputValueDefinition {
+                                    description: None,
+                                    name: "arg",
+                                    ty: 520..526 @52 Named(
+                                        "String",
+                                    ),
+                                    default_value: Some(
+                                        529..539 @52 String(
+                                            "a\u{a0}b",
+                                        ),
+                                    ),
+                                    directives: [],
+                                },
+                            ],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f8": Component {
+                        origin: Definition,
+                        node: 549..581 @52 FieldDefinition {
+                            description: Some(
+                                549..571 @52 "No control character",
+                            ),
+                            name: "f8",
+                            arguments: [],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                    "f9": Component {
+                        origin: Definition,
+                        node: 585..635 @52 FieldDefinition {
+                            description: Some(
+                                585..625 @52 "Multi-line\nwithout control characters",
+                            ),
+                            name: "f9",
+                            arguments: [],
+                            ty: Named(
+                                "Int",
+                            ),
+                            directives: [],
+                        },
+                    },
+                },
+            },
+        ),
+    },
+}
+ExecutableDocument {
+    sources: {
+        1: SourceFile {
+            path: "built_in.graphql",
+            source_text: include_str!("built_in.graphql"),
+        },
+        52: SourceFile {
+            path: "0123_string_control_characters.graphql",
+            source_text: "\"Schema description with U+0001: a\\u0001b\"\nschema {\n  query: Query\n}\n\ntype Query {\n  \"U+0001: a\\u0001b\"\n  f1(arg: String = \"U+0001: a\\u0001b\"): Int\n\n  \"U+001F: a\\u001Fb\"\n  f2(arg: String = \"U+001F: a\\u001Fb\"): Int\n\n  \"U+007F: a\\u007Fb\"\n  f3(arg: String = \"U+007F: a\\u007Fb\"): Int\n\n  \"U+0085: a\\u0085b\"\n  f4(arg: String = \"U+0085: a\\u0085b\"): Int\n\n  \"U+009F: a\\u009Fb\"\n  f5(arg: String = \"U+009F: a\\u009Fb\"): Int\n\n  \"Multi-line with U+0080:\\na\\u0080b\"\n  f6: Int\n\n  \"U+00A0 is not a control character: a\\u00A0b\"\n  f7(arg: String = \"a\\u00A0b\"): Int\n\n  \"No control character\"\n  f8: Int\n\n  \"Multi-line\\nwithout control characters\"\n  f9: Int\n}\n",
+        },
+    },
+    operations: OperationMap {
+        anonymous: None,
+        named: {},
+    },
+    fragments: {},
+}

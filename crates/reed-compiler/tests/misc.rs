@@ -1,4 +1,5 @@
 use reed_compiler::ast::Document;
+use reed_compiler::ast::Value;
 use reed_compiler::executable::Selection;
 use reed_compiler::name;
 use reed_compiler::parser::Parser;
@@ -858,4 +859,32 @@ fn initial_indent() {
             }
     "#]];
     expected.assert_eq(&formatted);
+}
+
+#[test]
+fn string_values_escape_control_characters() {
+    // Spec, String Value: implementations should use escape sequences for
+    // U+0000 to U+001F and U+007F to U+009F when producing a StringValue.
+    for (value, expected) in [
+        ("a\u{1}b", r#""a\u0001b""#),
+        ("a\u{1f}b", r#""a\u001Fb""#),
+        ("a\u{7f}b", r#""a\u007Fb""#),
+        ("a\u{85}b", r#""a\u0085b""#),
+        ("a\u{9f}b", r#""a\u009Fb""#),
+        ("a\u{a0}b", "\"a\u{a0}b\""),
+    ] {
+        let printed = Value::String(value.to_owned()).to_string();
+        assert_eq!(printed, expected, "printing {value:?}");
+        let document = format!("{{ f(arg: {printed}) }}");
+        let reparsed = Document::parse(&document, "reparse.graphql").unwrap();
+        let reed_compiler::ast::Definition::OperationDefinition(operation) =
+            &reparsed.definitions[0]
+        else {
+            panic!("expected an operation");
+        };
+        let reed_compiler::ast::Selection::Field(field) = &operation.selection_set[0] else {
+            panic!("expected a field");
+        };
+        assert_eq!(field.arguments[0].value.as_str(), Some(value));
+    }
 }
