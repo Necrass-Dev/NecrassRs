@@ -21,6 +21,7 @@ mod result_coercion;
 mod schema;
 mod serde;
 mod validation;
+mod variable_definition_descriptions;
 
 #[path = "../examples/rename.rs"]
 mod rename;
