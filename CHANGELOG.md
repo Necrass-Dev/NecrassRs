@@ -1,6 +1,31 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+To be released.
+
+### necrassrs
+
+ -  Fixed `@include(if: $variable)` including the field when the variable's
+    value is null. A null value is not `true`, so the field is now excluded,
+    as GraphQL September 2026 requires; `@skip(if: $variable)` with a null
+    value still keeps the field. A null reaches execution only when a
+    request sends `null` for a variable that has a default value, such as
+    `$show: Boolean = true`, so responses to those requests change.
+    [[#106]]
+
+[#106]: https://github.com/Necrass-Dev/NecrassRs/issues/106
+
+### reed-compiler
+
+ -  Fixed introspection execution including a field under
+    `@include(if: $variable)` when the variable's value is null. The field
+    is now excluded, as GraphQL September 2026 requires, and
+    `@skip(if: $variable)` with a null value still keeps it. [[#106]]
+
+
 Version 0.4.11
 --------------
 
