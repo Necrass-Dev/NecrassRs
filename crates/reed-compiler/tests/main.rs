@@ -1,5 +1,6 @@
 mod clause_inventory;
 mod conformance;
+mod coordinate;
 mod defaults;
 mod error_formatting;
 mod executable;
