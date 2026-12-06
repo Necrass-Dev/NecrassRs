@@ -225,7 +225,7 @@ ExecutableDocument {
                                                     selections: [
                                                         Field(
                                                             163..167 @27 Field {
-                                                                definition: 3018..3031 @1 FieldDefinition {
+                                                                definition: 3020..3033 @1 FieldDefinition {
                                                                     description: None,
                                                                     name: "name",
                                                                     arguments: [],
@@ -247,7 +247,7 @@ ExecutableDocument {
                                                         ),
                                                         Field(
                                                             174..201 @27 Field {
-                                                                definition: 3117..3130 @1 FieldDefinition {
+                                                                definition: 3120..3133 @1 FieldDefinition {
                                                                     description: None,
                                                                     name: "type",
                                                                     arguments: [],

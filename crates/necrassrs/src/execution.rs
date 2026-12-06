@@ -945,8 +945,13 @@ where
             options.introspection_node_limit,
         ) {
             Ok(response) => {
-                introspection_data = response.data.unwrap_or_default();
                 errors = response.errors;
+                let Some(data) = response.data else {
+                    // An error under a non-null introspection field reached the root,
+                    // so the response data is null whatever the other fields return.
+                    return Response::execution(None, errors);
+                };
+                introspection_data = data;
             }
             Err(error) => {
                 telemetry::record_request_error();
@@ -4984,6 +4989,58 @@ mod tests {
         )
         .await;
         assert!(!invalid.requires_response_stream());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn introspection_errors_propagate_through_non_null_introspection_fields() {
+        let schema =
+            Schema::parse_and_validate("type Query { a: String b: String }", "schema.graphql")
+                .unwrap();
+        let dispatcher = CountingDispatcher(AtomicUsize::new(0));
+        let (schema, dispatcher) = (&schema, &dispatcher);
+        let run = move |document: &'static str, variables: JsonValue| async move {
+            let request =
+                Request::new(document).with_variables(variables.as_object().unwrap().clone());
+            to_value(super::execute(schema, &request, dispatcher, &()).await).unwrap()
+        };
+        let schema_document =
+            "query($d: Boolean) { a __schema { directives(includeDeprecated: $d) { name } } }";
+
+        // `directives` and `__schema` are non-null, so the error nulls the whole response.
+        let response = run(schema_document, json!({ "d": null })).await;
+        assert_eq!(response["data"], JsonValue::Null, "{response}");
+        assert!(response.get("data").is_some(), "{response}");
+        assert_eq!(
+            response["errors"].as_array().unwrap().len(),
+            1,
+            "{response}"
+        );
+        assert_eq!(
+            response["errors"][0]["path"],
+            json!(["__schema", "directives"])
+        );
+
+        let response = run(schema_document, json!({ "d": false })).await;
+        assert!(response.get("errors").is_none(), "{response}");
+        assert!(response["data"]["a"].is_string(), "{response}");
+        assert!(
+            response["data"]["__schema"]["directives"].is_array(),
+            "{response}"
+        );
+
+        // `fields` is nullable, so the same error stops there.
+        let response = run(
+            "query($d: Boolean) { a __type(name: \"Query\") { fields(includeDeprecated: $d) { name } } }",
+            json!({ "d": null }),
+        )
+        .await;
+        assert!(response["data"]["a"].is_string(), "{response}");
+        assert_eq!(
+            response["data"]["__type"],
+            json!({ "fields": null }),
+            "{response}"
+        );
+        assert_eq!(response["errors"][0]["path"], json!(["__type", "fields"]));
     }
 
     #[tokio::test(flavor = "current_thread")]
