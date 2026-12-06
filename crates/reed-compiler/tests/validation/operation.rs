@@ -241,6 +241,41 @@ fn subscription_rejects_zero_root_fields_through_fragments() {
 }
 
 #[test]
+fn subscription_without_a_root_field_reports_its_metadata() {
+    for (operation, compat_message) in [
+        (
+            "subscription { }",
+            "Anonymous Subscription must select only one top level field.",
+        ),
+        (
+            "subscription sub { }",
+            r#"Subscription "sub" must select only one top level field."#,
+        ),
+    ] {
+        let input = format!("type Query {{ a: Int }}\ntype Subscription {{ t: Int }}\n{operation}");
+        let errors = Parser::new()
+            .parse_mixed_validate(input, "schema.graphql")
+            .expect_err("a subscription without a root field is invalid");
+        let diagnostics: Vec<_> = errors.iter().collect();
+        assert_eq!(diagnostics.len(), 1, "{operation}");
+        let error = &diagnostics[0].error;
+        assert_eq!(
+            error.unstable_error_name(),
+            Some("SubscriptionSelectsNoRootField")
+        );
+        assert_eq!(
+            error.unstable_compat_message().as_deref(),
+            Some(compat_message)
+        );
+        let report = diagnostics[0].to_string();
+        assert!(
+            report.contains("subscription with no root fields"),
+            "{report}"
+        );
+    }
+}
+
+#[test]
 fn subscription_root_field_count_controls() {
     assert!(subscription_errors("subscription { t }").is_empty());
     assert!(
