@@ -42,3 +42,17 @@ and [clause checks](https://github.com/Necrass-Dev/NecrassRs/blob/main/crates/re
 check the compiler against this baseline. [Issue #18](https://github.com/Necrass-Dev/NecrassRs/issues/18)
 tracks integrated conformance work. HTTP and streaming transport behavior is a
 separate contract documented in [Integration](/docs/integration/).
+
+In two rules, the prose and the formal algorithm of the September 2026 text give
+different answers. In
+[Fragment Spread Is Possible](https://spec.graphql.org/September2026/#sec-Fragment-Spread-Is-Possible),
+the prose says an interface type fragment "can always be spread into an
+interface scope which it implements", while the formal algorithm requires a
+possible type common to both. In
+[All Variable Usages Are Allowed](https://spec.graphql.org/September2026/#sec-All-Variable-Usages-Are-Allowed),
+the prose says "Variables used for OneOf Input Object fields must be
+non-nullable.", while the formal algorithm allows a nullable variable with a
+non-null default value. Reed follows the stricter reading in both, the formal
+algorithm in the first and the prose in the second. The graphql-js v17.1.0 source
+makes the same choices. Accepting more documents later would not be a breaking
+change.
