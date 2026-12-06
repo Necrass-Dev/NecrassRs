@@ -1,0 +1,3 @@
+ERROR@0:2 "Unexpected character `a`" -a
+WHITESPACE@2:3 "\n"
+EOF@3:3

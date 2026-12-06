@@ -1,0 +1,3 @@
+query Q($ x: Int @ d) @ d {
+  f(a: $ x) @ d
+}

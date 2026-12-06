@@ -1,0 +1,36 @@
+- DOCUMENT@0..19
+    - OPERATION_DEFINITION@0..8
+        - SELECTION_SET@0..8
+            - L_CURLY@0..1 "{"
+            - WHITESPACE@1..2 " "
+            - FIELD@2..8
+                - NAME@2..3
+                    - IDENT@2..3 "a"
+                - ARGUMENTS@3..8
+                    - L_PAREN@3..4 "("
+                    - ARGUMENT@4..8
+                        - NAME@4..5
+                            - IDENT@4..5 "b"
+                        - COLON@5..6 ":"
+                        - WHITESPACE@6..7 " "
+                        - OBJECT_VALUE@7..8
+                            - L_CURLY@7..8 "{"
+    - ERROR@8..11 "\"c\""
+    - ERROR@11..12 ":"
+    - WHITESPACE@12..13 " "
+    - ERROR@13..14 "1"
+    - ERROR@14..15 "}"
+    - ERROR@15..16 ")"
+    - WHITESPACE@16..17 " "
+    - ERROR@17..18 "}"
+    - WHITESPACE@18..19 "\n"
+- ERROR@8:11 "expected R_CURLY, got \"c\"" "c"
+- ERROR@8:11 "expected R_PAREN, got \"c\"" "c"
+- ERROR@8:11 "expected R_CURLY, got \"c\"" "c"
+- ERROR@8:11 "expected definition" "c"
+- ERROR@11:12 "expected a StringValue, Name or OperationDefinition" :
+- ERROR@13:14 "expected a StringValue, Name or OperationDefinition" 1
+- ERROR@14:15 "expected a StringValue, Name or OperationDefinition" }
+- ERROR@15:16 "expected a StringValue, Name or OperationDefinition" )
+- ERROR@17:18 "expected a StringValue, Name or OperationDefinition" }
+recursion limit: 500, high: 1

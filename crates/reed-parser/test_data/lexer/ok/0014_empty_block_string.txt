@@ -1,0 +1,5 @@
+STRING_VALUE@0:6 "\"\"\"\"\"\""
+WHITESPACE@6:7 " "
+NAME@7:8 "a"
+WHITESPACE@8:9 "\n"
+EOF@9:9

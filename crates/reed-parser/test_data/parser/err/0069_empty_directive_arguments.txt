@@ -1,0 +1,22 @@
+- DOCUMENT@0..11
+    - OPERATION_DEFINITION@0..10
+        - SELECTION_SET@0..10
+            - L_CURLY@0..1 "{"
+            - WHITESPACE@1..2 " "
+            - FIELD@2..8
+                - NAME@2..3
+                    - IDENT@2..3 "f"
+                - WHITESPACE@3..4 " "
+                - DIRECTIVES@4..8
+                    - DIRECTIVE@4..8
+                        - AT@4..5 "@"
+                        - NAME@5..6
+                            - IDENT@5..6 "d"
+                        - ARGUMENTS@6..8
+                            - L_PAREN@6..7 "("
+                            - R_PAREN@7..8 ")"
+            - WHITESPACE@8..9 " "
+            - R_CURLY@9..10 "}"
+    - WHITESPACE@10..11 "\n"
+- ERROR@7:8 "expected an Argument" )
+recursion limit: 500, high: 1
