@@ -2940,8 +2940,16 @@ mod tests {
             coordinate: FieldCoordinate<'a>,
             _arguments: &'a JsonMap,
         ) -> Result<ResolvedValue, ResolverError> {
-            self.0.lock().unwrap().push(coordinate.field.to_owned());
-
+            // Yielding between start and end exposes any overlap between fields.
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("start {}", coordinate.field));
+            tokio::task::yield_now().await;
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("end {}", coordinate.field));
             Ok(ResolvedValue::Json(json!(coordinate.field)))
         }
     }
@@ -4061,18 +4069,19 @@ mod tests {
             "schema.graphql",
         )
         .unwrap();
-        let request = Request::new("mutation { first second }");
+        // Document order differs from schema order.
+        let request = Request::new("mutation { second first }");
         let dispatcher = OrderingDispatcher(Mutex::new(Vec::new()));
 
         let response = super::execute(&schema, &request, &dispatcher, &()).await;
 
         assert_eq!(
-            to_value(response).unwrap(),
-            json!({ "data": { "first": "first", "second": "second" } })
+            serde_json::to_string(&response).unwrap(),
+            r#"{"data":{"second":"second","first":"first"}}"#
         );
         assert_eq!(
             *dispatcher.0.lock().unwrap(),
-            ["first".to_owned(), "second".to_owned()]
+            ["start second", "end second", "start first", "end first"]
         );
     }
 

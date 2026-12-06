@@ -805,33 +805,46 @@ mod tests {
     }
 
     #[test]
-    fn fails_to_coerce_inf_to_float() {
-        let variables = serde_json_bytes::json!({ "bar": f64::INFINITY });
+    fn non_finite_floats_become_null_and_fail_the_non_null_variable_check() {
+        use serde::{de::IntoDeserializer, Deserialize};
+
         let (schema, doc) = schema_and_doc_with_float_arg();
+        for number in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            // `JsonValue` has no non-finite representation: both conversion and
+            // deserialization store null, so coercion sees a null for `Float!`.
+            let deserializer: serde::de::value::F64Deserializer<serde::de::value::Error> =
+                number.into_deserializer();
+            let deserialized = JsonValue::deserialize(deserializer).unwrap();
+            assert!(
+                deserialized.is_null(),
+                "{number} deserialized to {deserialized}"
+            );
+            let variables = serde_json_bytes::json!({ "bar": number });
+            assert!(
+                variables["bar"].is_null(),
+                "{number} converted to {variables}"
+            );
 
-        // Infinity should not be accepted as a Float input value.
-        let _ = coerce_variable_values(
-            &schema,
-            doc.operations.anonymous.as_ref().unwrap(),
-            variables.as_object().unwrap(),
-            VariableCoercionLimits::default(),
-        )
-        .unwrap_err();
-    }
-
-    #[test]
-    fn fails_to_coerce_nan_to_float() {
-        let variables = serde_json_bytes::json!({ "bar": f64::NAN });
-        let (schema, doc) = schema_and_doc_with_float_arg();
-
-        // NaN should not be accepted as a Float input value.
-        let _ = coerce_variable_values(
-            &schema,
-            doc.operations.anonymous.as_ref().unwrap(),
-            variables.as_object().unwrap(),
-            VariableCoercionLimits::default(),
-        )
-        .unwrap_err();
+            let error = coerce_variable_values(
+                &schema,
+                doc.operations.anonymous.as_ref().unwrap(),
+                variables.as_object().unwrap(),
+                VariableCoercionLimits::default(),
+            )
+            .unwrap_err();
+            let InputCoercionError::ValueError { message, .. } = error else {
+                panic!("unexpected error for {number}: {error:?}");
+            };
+            assert_eq!(
+                message, "null value for variable bar of non-null type Float!",
+                "{number}"
+            );
+        }
+        // JSON text cannot spell a non-finite number, and an overflowing one is a
+        // parse error, so request variables never carry one either.
+        for text in ["1e400", "-1e400", "Infinity", "NaN"] {
+            serde_json::from_str::<JsonMap>(&format!("{{\"bar\":{text}}}")).unwrap_err();
+        }
     }
 
     fn recursive_input() -> (Valid<Schema>, Valid<ExecutableDocument>) {
