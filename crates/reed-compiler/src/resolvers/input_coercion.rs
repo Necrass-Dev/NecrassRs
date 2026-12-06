@@ -20,9 +20,6 @@ use crate::validation::Valid;
 use crate::Node;
 use crate::Schema;
 
-/// The maximum integer safely representable as an IEEE 754 double-precision float.
-const MAX_SAFE_INT: i64 = (1_i64 << 53) - 1;
-
 #[derive(Debug, Clone)]
 pub(crate) enum InputCoercionError {
     SuspectedValidationBug(SuspectedValidationBug),
@@ -279,11 +276,9 @@ fn coerce_variable_value(
             }
             "Float" => {
                 // https://spec.graphql.org/October2021/#sec-Float.Input-Coercion
-                if value.is_f64()
-                    || value
-                        .as_f64()
-                        .is_some_and(|f| f.abs() < MAX_SAFE_INT as f64)
-                {
+                // Any JSON number, integer or float, rounds to the nearest double. Only a
+                // value that does not fit a finite double is rejected.
+                if value.as_f64().is_some_and(f64::is_finite) {
                     return budget.leaf(value.clone());
                 }
             }
@@ -726,6 +721,9 @@ mod tests {
     use crate::ExecutableDocument;
     use crate::Schema;
 
+    /// The maximum integer safely representable as an IEEE 754 double-precision float.
+    const MAX_SAFE_INT: i64 = (1_i64 << 53) - 1;
+
     fn schema_and_doc_with_float_arg() -> (Valid<Schema>, Valid<ExecutableDocument>) {
         let schema = Schema::parse_and_validate(
             r#"
@@ -777,18 +775,18 @@ mod tests {
     }
 
     #[test]
-    fn fails_to_coerce_int_to_float_beyond_precision_bound() {
+    fn coerces_int_to_float_beyond_safe_integer_range() {
         let variables = serde_json_bytes::json!({ "bar": i64::MAX });
         let (schema, doc) = schema_and_doc_with_float_arg();
 
-        // When an integer cannot be finitely represented as a float, it should be rejected.
+        // An integer beyond 2^53 - 1 rounds to the nearest double, so it is accepted.
         let _ = coerce_variable_values(
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
             VariableCoercionLimits::default(),
         )
-        .unwrap_err();
+        .unwrap();
     }
 
     #[test]

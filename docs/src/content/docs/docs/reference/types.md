@@ -55,6 +55,15 @@ integers; a GraphQL floating-point literal remains a different literal kind.
 Non-finite Float results produce execution errors; nullable list items preserve
 valid siblings and report the failed item's index.
 
+A Float input, whether a literal or a variable and whether written in integer or
+floating-point notation, is rounded to the nearest `f64`; for example,
+`9007199254740993.0` arrives as `9007199254740992.0`. Only a value that overflows
+to infinity, such as `1e400`, is rejected: a literal produces a request error,
+and a variable fails JSON parsing of the request body. To round correctly,
+NecrassRs enables the serde_json `float_roundtrip` feature. Cargo feature
+unification applies it to every use of serde_json in your application, and
+serde_json documents it as roughly twice as slow at parsing floats.
+
 ## Custom scalars
 
 Each SDL custom scalar maps to one application-owned type under

@@ -15,7 +15,7 @@ pub use serde_json_bytes;
 /// A JSON-compatible dynamically-typed value.
 ///
 /// Note: [`serde_json_bytes::Value`] is similar
-/// to [`serde_json::Value`][serde_json_bytes::serde_json::Value]
+/// to [`serde_json::Value`]
 /// but uses its reference-counted [`ByteString`][serde_json_bytes::ByteString]
 /// for string values and map keys.
 pub type JsonValue = serde_json_bytes::Value;
