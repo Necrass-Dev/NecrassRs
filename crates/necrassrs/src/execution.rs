@@ -4981,6 +4981,105 @@ mod tests {
         assert!(!invalid.requires_response_stream());
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn requests_that_disallow_mutations_reject_them_after_validation() {
+        let schema = Schema::parse_and_validate(
+            "type Query { hello: String } type Mutation { hello(name: String!): String }",
+            "schema.graphql",
+        )
+        .unwrap();
+        let dispatcher = CountingDispatcher(AtomicUsize::new(0));
+        let (schema, dispatcher) = (&schema, &dispatcher);
+        let execute = move |request: Request| async move {
+            super::execute(schema, &request, dispatcher, &()).await
+        };
+
+        // The selected operation is checked after validation and before variable
+        // coercion, so a missing required variable still reports the mutation.
+        for request in [
+            Request::new("mutation { hello(name: \"a\") }"),
+            Request::new("mutation($name: String!) { hello(name: $name) }"),
+            Request::new("query Q { hello } mutation M { hello(name: \"a\") }")
+                .with_operation_name("M"),
+        ] {
+            let response = execute(request.with_mutations_allowed(false)).await;
+            assert!(response.is_mutation_not_allowed());
+            assert!(response.is_request_error());
+            assert!(!response.is_syntax_error());
+            let response = to_value(response).unwrap();
+            assert!(response.get("data").is_none());
+            assert!(
+                response["errors"]
+                    .as_array()
+                    .is_some_and(|errors| !errors.is_empty())
+            );
+        }
+        assert_eq!(dispatcher.0.load(Ordering::Relaxed), 0);
+
+        // Syntax and validation errors keep their own classification.
+        let syntax = execute(Request::new("mutation {").with_mutations_allowed(false)).await;
+        assert!(syntax.is_syntax_error());
+        assert!(!syntax.is_mutation_not_allowed());
+        let invalid =
+            execute(Request::new("mutation { missing }").with_mutations_allowed(false)).await;
+        assert!(invalid.is_request_error());
+        assert!(!invalid.is_mutation_not_allowed());
+        assert_eq!(dispatcher.0.load(Ordering::Relaxed), 0);
+
+        // Queries still run, and requests allow mutations by default.
+        let query = execute(
+            Request::new("query Q { hello } mutation M { hello(name: \"a\") }")
+                .with_operation_name("Q")
+                .with_mutations_allowed(false),
+        )
+        .await;
+        assert!(!query.is_request_error());
+        assert_eq!(dispatcher.0.load(Ordering::Relaxed), 1);
+        let mutation = execute(Request::new("mutation { hello(name: \"a\") }")).await;
+        assert!(!mutation.is_request_error());
+        assert_eq!(dispatcher.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn disallowed_mutations_over_the_token_limit_are_syntax_errors() {
+        let schema = Schema::parse_and_validate(
+            "type Query { hello: String } type Mutation { hello(name: String!): String }",
+            "schema.graphql",
+        )
+        .unwrap();
+        let dispatcher = CountingDispatcher(AtomicUsize::new(0));
+        let request = Request::new("mutation { hello(name: \"a\") }").with_mutations_allowed(false);
+        let options = super::ExecutionOptions {
+            token_limit: 4,
+            ..super::ExecutionOptions::default()
+        };
+
+        let response =
+            super::execute_with_options(&schema, &request, &dispatcher, &(), options).await;
+
+        assert!(response.is_syntax_error());
+        assert!(!response.is_mutation_not_allowed());
+        assert_eq!(dispatcher.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn subscribe_rejects_disallowed_mutations_before_dispatch() {
+        let schema = Schema::parse_and_validate(
+            "type Query { hello: String } type Mutation { hello(name: String!): String } type Subscription { hello: String }",
+            "schema.graphql",
+        )
+        .unwrap();
+        let dispatcher = CountingDispatcher(AtomicUsize::new(0));
+        let request = Request::new("mutation { hello(name: \"a\") }").with_mutations_allowed(false);
+
+        let Err(response) = super::subscribe(&schema, &request, &dispatcher, &()).await else {
+            panic!("a disallowed mutation must not create a response stream");
+        };
+
+        assert!(response.is_mutation_not_allowed());
+        assert_eq!(dispatcher.0.load(Ordering::Relaxed), 0);
+    }
+
     #[tokio::test]
     async fn default_token_limit_bounds_syntax_errors() {
         let schema =
