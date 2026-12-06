@@ -1,3 +1,6 @@
+---
+priority: -10
+---
  -  Changed how GET mutations are rejected. The adapter no longer parses the
     document on its own before execution; execution parses it with the
     configured `ExecutionOptions`, validates it, and rejects a selected

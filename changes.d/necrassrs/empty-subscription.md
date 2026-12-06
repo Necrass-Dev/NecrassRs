@@ -1,3 +1,6 @@
+---
+priority: -10
+---
  -  Fixed an empty subscription operation, such as `subscription { }`, passing
     validation. It is now a validation error (HTTP 422 in the adapters);
     single-response execution used to report it as a subscription that

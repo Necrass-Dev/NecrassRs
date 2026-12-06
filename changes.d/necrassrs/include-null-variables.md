@@ -1,3 +1,6 @@
+---
+priority: -10
+---
  -  Fixed `@include(if: $variable)` including the field when the variable's
     value is null. A null value is not `true`, so the field is now excluded,
     as GraphQL September 2026 requires; `@skip(if: $variable)` with a null

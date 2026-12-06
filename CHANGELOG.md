@@ -8,16 +8,6 @@ To be released.
 
 ### necrassrs
 
- -  Added `Request::with_mutations_allowed` and
-    `Response::is_mutation_not_allowed`. A request that disallows mutations is
-    parsed and validated as usual, and a selected mutation is then rejected
-    with a request error before variables are coerced or a resolver runs.
-    HTTP adapters disallow mutations for GET requests. [[#98]]
- -  Deprecated `Request::operation_type`. It parses the document again with
-    the default parser settings instead of the `ExecutionOptions` used for
-    execution, so its answer can differ from what execution selects. Use
-    `Request::with_mutations_allowed` to keep a request from executing a
-    mutation. [[#98]]
  -  Fixed `@include(if: $variable)` including the field when the variable's
     value is null. A null value is not `true`, so the field is now excluded,
     as GraphQL September 2026 requires; `@skip(if: $variable)` with a null
@@ -25,10 +15,6 @@ To be released.
     request sends `null` for a variable that has a default value, such as
     `$show: Boolean = true`, so responses to those requests change.
     [[#106]]
- -  Fixed `Float` variables rejecting integers from 9007199254740991
-    (2^53 − 1) upward. Any integer now rounds to the nearest double, as
-    `Float` literals already did, and only a value that overflows to
-    infinity is rejected. [[#106], [#122]]
  -  Fixed a `Float` argument reaching the resolver as a double next to the
     written number, whether it was a literal or a variable; for example,
     `9007199254740991.0` arrived as `9007199254740990.0`. Float inputs now
@@ -41,11 +27,6 @@ To be released.
     single-response execution used to report it as a subscription that
     requires a response stream (406), and `subscribe` rejected it only after
     validation. [[#106]]
- -  Fixed requests failing with a syntax error when a comma followed an
-    alias name, a `...` spread, an operation description, or `extend`, or
-    when a variable definition had a description. These requests now
-    parse as GraphQL September 2026 requires; a variable description has
-    no effect on execution. [[#106]]
  -  Fixed requests that pass `null` to `includeDeprecated` on
     `__Type.enumValues`, `__Type.inputFields`, `__Field.args`, or
     `__Directive.args`. Validation now rejects them, as it already did for
@@ -56,6 +37,25 @@ To be released.
     `data` null, as GraphQL September 2026 requires; the `__schema` key used
     to be dropped while the sibling fields were returned. The other root
     fields are no longer resolved in that case. [[#106]]
+ -  Added `Request::with_mutations_allowed` and
+    `Response::is_mutation_not_allowed`. A request that disallows mutations is
+    parsed and validated as usual, and a selected mutation is then rejected
+    with a request error before variables are coerced or a resolver runs.
+    HTTP adapters disallow mutations for GET requests. [[#98]]
+ -  Deprecated `Request::operation_type`. It parses the document again with
+    the default parser settings instead of the `ExecutionOptions` used for
+    execution, so its answer can differ from what execution selects. Use
+    `Request::with_mutations_allowed` to keep a request from executing a
+    mutation. [[#98]]
+ -  Fixed `Float` variables rejecting integers from 9007199254740991
+    (2^53 − 1) upward. Any integer now rounds to the nearest double, as
+    `Float` literals already did, and only a value that overflows to
+    infinity is rejected. [[#106], [#122]]
+ -  Fixed requests failing with a syntax error when a comma followed an
+    alias name, a `...` spread, an operation description, or `extend`, or
+    when a variable definition had a description. These requests now
+    parse as GraphQL September 2026 requires; a variable description has
+    no effect on execution. [[#106]]
 
 [#98]: https://github.com/Necrass-Dev/NecrassRs/issues/98
 [#106]: https://github.com/Necrass-Dev/NecrassRs/issues/106
