@@ -462,6 +462,9 @@ impl DiagnosticData {
                 ExecutableBuildError::SubscriptionUsesMultipleFields { .. } => {
                     "SubscriptionUsesMultipleFields"
                 }
+                ExecutableBuildError::SubscriptionSelectsNoRootField { .. } => {
+                    "SubscriptionSelectsNoRootField"
+                }
                 ExecutableBuildError::SubscriptionUsesIntrospection { .. } => {
                     "SubscriptionUsesIntrospection"
                 }
@@ -761,6 +764,19 @@ impl DiagnosticData {
                         )
                     }
                 }
+                // graphql-js reports any count other than one with the same message.
+                ExecutableBuildError::SubscriptionSelectsNoRootField { name } => {
+                    if let Some(name) = name {
+                        Some(format!(
+                            r#"Subscription "{name}" must select only one top level field."#
+                        ))
+                    } else {
+                        Some(
+                            "Anonymous Subscription must select only one top level field."
+                                .to_string(),
+                        )
+                    }
+                }
                 ExecutableBuildError::SubscriptionUsesIntrospection { name, .. } => {
                     if let Some(name) = name {
                         Some(format!(
@@ -1048,6 +1064,9 @@ impl ToCliReport for DiagnosticData {
                         fields.len(),
                         CommaSeparated(fields)
                     ));
+                }
+                ExecutableBuildError::SubscriptionSelectsNoRootField { .. } => {
+                    report.with_label_opt(self.location, "subscription with no root fields");
                 }
                 ExecutableBuildError::SubscriptionUsesIntrospection { field, .. } => {
                     report.with_label_opt(

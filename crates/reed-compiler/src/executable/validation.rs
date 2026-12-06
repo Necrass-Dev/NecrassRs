@@ -40,10 +40,19 @@ pub(crate) fn validate_executable_document_with_options(
     options: ValidationOptions,
 ) {
     errors.limit_to(options.diagnostic_limit);
+    // Building drops selections it reports as invalid, such as undefined fields. A subscription
+    // whose only root field was dropped would otherwise also be reported as selecting none.
+    let selections_may_be_dropped = !errors.is_empty();
     if let Some(work_limit) =
         validate_with_or_without_schema(errors, Some(schema), document, options)
     {
-        validate_with_schema(errors, schema, document, work_limit);
+        validate_with_schema(
+            errors,
+            schema,
+            document,
+            work_limit,
+            selections_may_be_dropped,
+        );
     }
 }
 
@@ -61,12 +70,18 @@ fn validate_with_schema(
     schema: &Schema,
     document: &ExecutableDocument,
     work_limit: usize,
+    selections_may_be_dropped: bool,
 ) {
     let alloc = typed_arena::Arena::new();
     let mut fields_in_set_can_merge =
         FieldsInSetCanMerge::new(&alloc, schema, document, work_limit);
     for operation in document.operations.iter() {
-        crate::validation::operation::validate_subscription(document, operation, errors);
+        crate::validation::operation::validate_subscription(
+            document,
+            operation,
+            !selections_may_be_dropped,
+            errors,
+        );
         fields_in_set_can_merge.validate_operation(operation, errors);
     }
 }
