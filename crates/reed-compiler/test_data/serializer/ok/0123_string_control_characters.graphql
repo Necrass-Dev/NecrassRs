@@ -1,0 +1,28 @@
+"Schema description with U+0001: a\u0001b"
+schema {
+  query: Query
+}
+
+type Query {
+  "U+0001: a\u0001b"
+  f1(arg: String = "U+0001: a\u0001b"): Int
+  "U+001F: a\u001Fb"
+  f2(arg: String = "U+001F: a\u001Fb"): Int
+  "U+007F: a\u007Fb"
+  f3(arg: String = "U+007F: a\u007Fb"): Int
+  "U+0085: a\u0085b"
+  f4(arg: String = "U+0085: a\u0085b"): Int
+  "U+009F: a\u009Fb"
+  f5(arg: String = "U+009F: a\u009Fb"): Int
+  "Multi-line with U+0080:\na\u0080b"
+  f6: Int
+  """U+00A0 is not a control character: a b"""
+  f7(arg: String = "a b"): Int
+  """No control character"""
+  f8: Int
+  """
+  Multi-line
+  without control characters
+  """
+  f9: Int
+}
