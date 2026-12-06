@@ -50,8 +50,8 @@ async fn selected_mutation_uses_its_own_name_and_preserves_serial_execution() {
         .run(execute(&schema(), &request, &Query, &context))
         .await;
     assert_eq!(
-        serde_json::to_value(response).unwrap(),
-        json!({"data": {"first": {"value": 1}, "second": {"value": 1}}})
+        serde_json::to_string(&response).unwrap(),
+        r#"{"data":{"first":{"value":1},"second":{"value":1}}}"#
     );
     assert_eq!(*context.order.lock().unwrap(), ["first", "second"]);
     let spans = capture.spans();
