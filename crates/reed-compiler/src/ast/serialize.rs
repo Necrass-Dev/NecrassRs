@@ -846,27 +846,36 @@ fn serialize_string_value(state: &mut State, is_description: bool, mut str: &str
     }
     state.write("\"")?;
     loop {
-        if let Some(i) = str.find(|c| (c < ' ' && c != '\t') || c == '"' || c == '\\') {
+        if let Some(i) = str.find(|c| is_escaped_control_character(c) || c == '"' || c == '\\') {
             let (without_escaping, rest) = str.split_at(i);
             state.write(without_escaping)?;
-            // All characters that need escaping are in the ASCII range,
-            // and so take a single byte in UTF-8.
-            match rest.as_bytes()[0] {
-                b'\x08' => state.write("\\b")?,
-                b'\n' => state.write("\\n")?,
-                b'\x0C' => state.write("\\f")?,
-                b'\r' => state.write("\\r")?,
-                b'"' => state.write("\\\"")?,
-                b'\\' => state.write("\\\\")?,
-                byte => display!(state, "\\u{:04X}", byte)?,
+            let mut chars = rest.chars();
+            match chars.next() {
+                Some('\x08') => state.write("\\b")?,
+                Some('\n') => state.write("\\n")?,
+                Some('\x0C') => state.write("\\f")?,
+                Some('\r') => state.write("\\r")?,
+                Some('"') => state.write("\\\"")?,
+                Some('\\') => state.write("\\\\")?,
+                Some(c) => display!(state, "\\u{:04X}", u32::from(c))?,
+                None => break,
             }
-            str = &rest[1..]
+            str = chars.as_str()
         } else {
             state.write(str)?;
             break;
         }
     }
     state.write("\"")
+}
+
+/// Control characters that a quoted string prints as escape sequences.
+///
+/// <https://spec.graphql.org/September2026/#sec-String-Value> recommends escape sequences
+/// for U+0000 to U+001F and U+007F to U+009F. Horizontal tab is printed as is,
+/// since it is printable white space.
+fn is_escaped_control_character(c: char) -> bool {
+    (c < ' ' && c != '\t') || ('\u{7F}'..='\u{9F}').contains(&c)
 }
 
 fn serialize_block_string(state: &mut State, contains_newline: bool, str: &str) -> fmt::Result {
@@ -918,6 +927,12 @@ fn can_be_block_string(value: &str) -> bool {
     // `BlockStringValue` splits its inputs at any `LineTerminator` (\n, \r\n, or \r)
     // and eventually joins lines but always with \n. So its output can never contain \r
     if value.contains('\r') {
+        return false;
+    }
+
+    // Block strings have no escape sequences, so they would print other control
+    // characters raw. A quoted string can escape them.
+    if value.contains(|c| c != '\n' && is_escaped_control_character(c)) {
         return false;
     }
 
