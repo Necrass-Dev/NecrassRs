@@ -75,27 +75,90 @@ fn strings_decode_unicode_scalar_escapes() {
 
 #[test]
 fn introspection_rejects_null_include_deprecated() {
-    let schema = Schema::parse_and_validate("type Query { value: Int }", "schema.graphql").unwrap();
-    for argument in [
-        "",
-        "(includeDeprecated: false)",
-        "(includeDeprecated: true)",
-    ] {
-        let query = format!(r#"{{ __type(name: "Query") {{ fields{argument} {{ name }} }} }}"#);
-        ExecutableDocument::parse_and_validate(&schema, query, "request.graphql").unwrap();
-    }
-    let document = reed_compiler::ast::Document::parse(
-        r#"{ __type(name: "Query") { fields(includeDeprecated: null) { name } } }"#,
-        "request.graphql",
+    let schema = Schema::parse_and_validate(
+        "type Query { value(arg: Int, input: In): Color } enum Color { RED OLD @deprecated } input In { x: Int } directive @d(arg: Int) on FIELD",
+        "schema.graphql",
     )
     .unwrap();
-    let errors = document
-        .to_executable_validate(&schema)
-        .expect_err("includeDeprecated has type Boolean! and must reject explicit null");
-    assert!(errors
-        .errors
-        .iter()
-        .any(|error| !error.to_json().locations.is_empty()));
+    for template in [
+        "{ __schema { directives@ { name } } }",
+        r#"{ __type(name: "Query") { fields@ { name } } }"#,
+        r#"{ __type(name: "Color") { enumValues@ { name } } }"#,
+        r#"{ __type(name: "In") { inputFields@ { name } } }"#,
+        r#"{ __type(name: "Query") { fields { args@ { name } } } }"#,
+        "{ __schema { directives { args@ { name } } } }",
+    ] {
+        for argument in [
+            "",
+            "(includeDeprecated: false)",
+            "(includeDeprecated: true)",
+        ] {
+            let query = template.replace('@', argument);
+            ExecutableDocument::parse_and_validate(&schema, &query, "request.graphql")
+                .unwrap_or_else(|errors| panic!("{query}: {errors}"));
+        }
+        let query = template.replace('@', "(includeDeprecated: null)");
+        let errors = ExecutableDocument::parse_and_validate(&schema, &query, "request.graphql")
+            .expect_err("includeDeprecated has type Boolean! and must reject explicit null");
+        let messages: Vec<_> = errors
+            .errors
+            .iter()
+            .map(|error| error.to_json().message)
+            .collect();
+        assert_eq!(
+            messages,
+            ["expected value of type Boolean!, found null"],
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn introspection_include_deprecated_arguments_are_non_null_with_a_false_default() {
+    let schema = Schema::parse_and_validate("type Query { value: Int }", "schema.graphql").unwrap();
+    let response = introspect(
+        &schema,
+        r#"{
+            schema: __type(name: "__Schema") { ...Arguments }
+            type: __type(name: "__Type") { ...Arguments }
+            field: __type(name: "__Field") { ...Arguments }
+            directive: __type(name: "__Directive") { ...Arguments }
+        }
+        fragment Arguments on __Type {
+            fields { name args { name defaultValue type { kind ofType { kind name } } } }
+        }"#,
+    );
+    let mut positions = Vec::new();
+    for (owner, introspected) in response["data"].as_object().unwrap() {
+        for field in introspected["fields"].as_array().unwrap() {
+            for argument in field["args"].as_array().unwrap() {
+                if argument["name"] == "includeDeprecated" {
+                    let position = format!("{owner}.{}", field["name"].as_str().unwrap());
+                    assert_eq!(
+                        (&argument["type"], &argument["defaultValue"]),
+                        (
+                            &json!({ "kind": "NON_NULL", "ofType": { "kind": "SCALAR", "name": "Boolean" } }),
+                            &json!("false")
+                        ),
+                        "{position}"
+                    );
+                    positions.push(position);
+                }
+            }
+        }
+    }
+    positions.sort();
+    assert_eq!(
+        positions,
+        [
+            "directive.args",
+            "field.args",
+            "schema.directives",
+            "type.enumValues",
+            "type.fields",
+            "type.inputFields",
+        ]
+    );
 }
 
 #[test]
