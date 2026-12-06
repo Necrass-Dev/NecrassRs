@@ -777,18 +777,18 @@ mod tests {
     }
 
     #[test]
-    fn fails_to_coerce_int_to_float_beyond_precision_bound() {
+    fn coerces_int_to_float_beyond_safe_integer_range() {
         let variables = serde_json_bytes::json!({ "bar": i64::MAX });
         let (schema, doc) = schema_and_doc_with_float_arg();
 
-        // When an integer cannot be finitely represented as a float, it should be rejected.
+        // An integer beyond 2^53 - 1 rounds to the nearest double, so it is accepted.
         let _ = coerce_variable_values(
             &schema,
             doc.operations.anonymous.as_ref().unwrap(),
             variables.as_object().unwrap(),
             VariableCoercionLimits::default(),
         )
-        .unwrap_err();
+        .unwrap();
     }
 
     #[test]

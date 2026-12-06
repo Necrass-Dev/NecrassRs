@@ -6,6 +6,7 @@ mod executable;
 mod extensions;
 mod field_set;
 mod field_type;
+mod float_input;
 mod introspection;
 mod introspection_max_depth;
 mod locations;
