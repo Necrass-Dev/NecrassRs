@@ -1,0 +1,26 @@
+- DOCUMENT@0..19
+    - OBJECT_TYPE_DEFINITION@0..11
+        - type_KW@0..4 "type"
+        - WHITESPACE@4..5 " "
+        - NAME@5..6
+            - IDENT@5..6 "T"
+        - WHITESPACE@6..7 " "
+        - FIELDS_DEFINITION@7..11
+            - L_CURLY@7..8 "{"
+            - WHITESPACE@8..9 " "
+            - FIELD_DEFINITION@9..11
+                - NAME@9..10
+                    - IDENT@9..10 "f"
+                - COLON@10..11 ":"
+    - WHITESPACE@11..12 " "
+    - ERROR@12..13 "!"
+    - ERROR@13..16 "Int"
+    - WHITESPACE@16..17 " "
+    - ERROR@17..18 "}"
+    - WHITESPACE@18..19 "\n"
+- ERROR@12:13 "expected a Type" !
+- ERROR@12:13 "expected R_CURLY, got !" !
+- ERROR@12:13 "expected a StringValue, Name or OperationDefinition" !
+- ERROR@13:16 "expected definition" Int
+- ERROR@17:18 "expected a StringValue, Name or OperationDefinition" }
+recursion limit: 500, high: 0

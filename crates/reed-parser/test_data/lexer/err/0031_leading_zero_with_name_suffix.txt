@@ -1,0 +1,6 @@
+ERROR@0:2 "Unexpected character `x` as integer suffix" 0x
+INT@2:5 "123"
+WHITESPACE@5:6 " "
+ERROR@6:8 "Unexpected character `a` as integer suffix" 0a
+WHITESPACE@8:9 "\n"
+EOF@9:9

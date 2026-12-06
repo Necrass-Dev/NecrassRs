@@ -38,6 +38,25 @@ fn get_operations() {
 }
 
 #[test]
+fn document_with_only_fragment_definitions_is_not_executable() {
+    let schema =
+        Schema::parse_and_validate("type Query { name: String }", "schema.graphql").unwrap();
+    let invalid = ExecutableDocument::parse_and_validate(
+        &schema,
+        "fragment F on Query { name }",
+        "fragments.graphql",
+    )
+    .unwrap_err();
+    let errors = invalid.errors.to_string();
+    assert!(
+        errors.contains("fragment `F` must be used in an operation"),
+        "{errors}"
+    );
+    assert!(invalid.partial.operations.get(None).is_err());
+    assert!(invalid.partial.operations.get(Some("F")).is_err());
+}
+
+#[test]
 fn is_introspection_operation() {
     let query_input = r#"
         type Query { foo: String }

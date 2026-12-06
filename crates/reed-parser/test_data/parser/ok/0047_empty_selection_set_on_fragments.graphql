@@ -1,0 +1,6 @@
+fragment F on Query {}
+
+{
+  ... on Query {}
+  ...F
+}

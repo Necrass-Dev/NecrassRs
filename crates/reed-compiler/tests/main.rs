@@ -10,6 +10,7 @@ mod float_input;
 mod introspection;
 mod introspection_max_depth;
 mod introspection_results;
+mod literal_values;
 mod locations;
 mod merge_schemas;
 /// Formerly in src/lib.rs
