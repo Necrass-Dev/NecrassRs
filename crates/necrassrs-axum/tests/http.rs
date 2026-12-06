@@ -5,7 +5,7 @@ use std::sync::{
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
     extract::State,
     http::{HeaderMap, Request as HttpRequest, StatusCode, header},
     routing::{get, post},
@@ -348,7 +348,7 @@ async fn graphql_syntax_errors_return_400_without_data() {
 
 #[tokio::test]
 async fn validation_operation_selection_and_variable_errors_return_422() {
-    let app = app();
+    let (app, state) = contract_app();
     for body in [
         json!({ "query": "{ missing }" }),
         json!({ "query": "query A { hello(name: \"Sheri\") } query B { hello(name: \"Sheri\") }" }),
@@ -374,6 +374,8 @@ async fn validation_operation_selection_and_variable_errors_return_422() {
             "{body}"
         );
     }
+    // Neither an undetermined operation nor failed variable coercion reaches a resolver.
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -450,10 +452,13 @@ async fn negotiates_graphql_response_media_type() {
 }
 
 #[tokio::test]
-async fn malformed_json_returns_400() {
+async fn unparseable_json_bodies_return_400() {
     let app = app();
-    let (status, _, _) = send(&app, "POST", Some("application/json"), None, "{").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Truncated JSON, an empty body, and invalid UTF-8 outside and inside a string.
+    for body in [&b"{"[..], b"", b"\xff", b"{\"query\":\"\xff\"}"] {
+        let (status, _, _) = send(&app, "POST", Some("application/json"), None, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    }
 }
 
 #[tokio::test]
@@ -627,24 +632,29 @@ async fn execution_status_and_body_follow_the_negotiated_json_contract() {
 }
 
 #[tokio::test]
-async fn array_envelopes_are_rejected_before_dispatch() {
+async fn non_object_envelopes_are_rejected_before_dispatch() {
     let (app, state) = contract_app();
-    let body = json!(["{ hello(name: \"Sheri\") }", null, null]).to_string();
-    let request = HttpRequest::builder()
-        .method("POST")
-        .uri("/graphql")
-        .header(header::ACCEPT, "application/json")
-        .header(header::CONTENT_TYPE, "application/json");
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::from(body)).unwrap())
-        .await
-        .unwrap();
-    let (status, _, _) = response_parts(response).await;
-    assert_eq!(
-        (status, state.dispatcher.calls.load(Ordering::SeqCst)),
-        (StatusCode::UNPROCESSABLE_ENTITY, 0)
-    );
+    for body in [
+        json!(["{ hello(name: \"Sheri\") }", null, null]),
+        json!("{ hello(name: \"Sheri\") }"),
+        json!(3),
+        json!(true),
+        Value::Null,
+    ] {
+        let (status, _, _) = send(
+            &app,
+            "POST",
+            Some("application/json"),
+            None,
+            body.to_string(),
+        )
+        .await;
+        assert_eq!(
+            (status, state.dispatcher.calls.load(Ordering::SeqCst)),
+            (StatusCode::UNPROCESSABLE_ENTITY, 0),
+            "{body}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -784,6 +794,12 @@ async fn request_errors_preserve_status_and_negotiated_json() {
             "application/graphql-response+json",
         ),
         ("application/json", "application/graphql-response+json"),
+        // Section 5.1 treats a request that accepts only legacy JSON as accepting
+        // GraphQL JSON, relabeling only 2xx responses, even after an explicit q=0.
+        (
+            "application/graphql-response+json;q=0, application/json",
+            "application/graphql-response+json",
+        ),
         (
             "application/json;q=1, application/graphql-response+json;q=0.1",
             "application/json",
@@ -1145,4 +1161,248 @@ async fn sse_only_transport_failures_preserve_status_with_an_empty_body() {
         assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
         assert_eq!(state.dispatcher.sources.load(Ordering::SeqCst), 0);
     }
+}
+
+/// Sends a request and returns the status, headers, and raw body.
+async fn exchange(app: &Router, request: HttpRequest<Body>) -> (StatusCode, HeaderMap, Bytes) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, headers, body)
+}
+
+/// Builds a GET or POST request for `query` with the given `Accept` value.
+fn query_request(method: &str, accept: &str, query: &str) -> HttpRequest<Body> {
+    let request = HttpRequest::builder().header(header::ACCEPT, accept);
+    if method == "GET" {
+        request.uri(get_target(query)).body(Body::empty()).unwrap()
+    } else {
+        request
+            .method("POST")
+            .uri("/graphql")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "query": query }).to_string()))
+            .unwrap()
+    }
+}
+
+fn content_type(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::CONTENT_TYPE)
+        .map(|value| value.to_str().unwrap().split(';').next().unwrap().trim())
+}
+
+#[tokio::test]
+async fn get_without_query_or_with_non_object_parameters_returns_422_before_dispatch() {
+    let (app, state) = contract_app();
+    let target = get_target("{ hello(name: \"Sheri\") }");
+    let accepted = format!("{target}&variables=%7B%7D&extensions=%7B%22trace%22%3Atrue%7D");
+    let (status, _, body) = exchange(&app, query_request_at(&accepted)).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    state.dispatcher.calls.store(0, Ordering::SeqCst);
+
+    let mut targets = vec![
+        "/graphql".to_owned(),
+        "/graphql?operationName=A&variables=%7B%7D".to_owned(),
+    ];
+    for parameter in ["variables", "extensions"] {
+        // An array, a number, a string, a boolean, and malformed JSON.
+        for value in ["%5B%5D", "3", "%22x%22", "true", "%7B"] {
+            targets.push(format!("{target}&{parameter}={value}"));
+        }
+    }
+    for target in targets {
+        let (status, headers, body) = exchange(&app, query_request_at(&target)).await;
+        // Axum's query rejection is replaced by an empty 422 response.
+        assert_eq!(
+            (status, content_type(&headers), body.as_ref()),
+            (StatusCode::UNPROCESSABLE_ENTITY, None, &b""[..]),
+            "{target}"
+        );
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
+}
+
+fn query_request_at(target: &str) -> HttpRequest<Body> {
+    HttpRequest::get(target)
+        .header(header::ACCEPT, "application/json")
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn post_accepts_a_utf8_charset_and_decodes_non_ascii_text() {
+    let (app, state) = contract_app();
+    let payload = json!({
+        "query": "query($name: String!) { a: hello(name: $name) b: hello(name: \"Ünïcödé 名探偵 🔍\") }",
+        "variables": { "name": "立花シェリー" },
+    })
+    .to_string();
+    assert!(!payload.is_ascii());
+    for content_type in [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/json;charset=UTF-8",
+    ] {
+        let (status, _, body) = send(&app, "POST", Some(content_type), None, payload.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{content_type}");
+        assert_eq!(
+            body,
+            json!({ "data": { "a": "Hello, 立花シェリー", "b": "Hello, Ünïcödé 名探偵 🔍" } }),
+            "{content_type}"
+        );
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 6);
+}
+
+#[tokio::test]
+async fn accept_media_types_and_parameter_names_match_case_insensitively() {
+    use necrassrs_http::{GRAPHQL_JSON, JSON};
+
+    // The lowercase forms are covered by negotiates_graphql_response_media_type.
+    let (app, _) = contract_app();
+    for (accept, expected) in [
+        ("APPLICATION/GRAPHQL-RESPONSE+JSON", GRAPHQL_JSON),
+        ("Application/Json", JSON),
+        (
+            "application/graphql-response+json;Q=0.5, application/json;Q=1",
+            JSON,
+        ),
+        (
+            "Application/GraphQL-Response+JSON;Q=0, APPLICATION/JSON",
+            JSON,
+        ),
+        ("application/json;CHARSET=UTF-8", JSON),
+    ] {
+        let request = query_request("POST", accept, "{ hello(name: \"Sheri\") }");
+        let (status, headers, body) = exchange(&app, request).await;
+        assert_eq!(
+            (status, content_type(&headers)),
+            (StatusCode::OK, Some(expected)),
+            "{accept}"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({ "data": { "hello": "Hello, Sheri" } })
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_accept_headers_return_406_before_dispatch() {
+    let (app, state) = contract_app();
+    let query = "{ hello(name: \"Sheri\") }";
+    for method in ["GET", "POST"] {
+        let (status, _, _) =
+            exchange(&app, query_request(method, "application/json;q=0.5", query)).await;
+        assert_eq!(status, StatusCode::OK, "{method}");
+    }
+    state.dispatcher.calls.store(0, Ordering::SeqCst);
+    for method in ["GET", "POST"] {
+        for accept in [
+            "application/json;q=0.5;q=1",
+            "application/json;q=1;q=1",
+            "application/json, text/html;q=0;q=0",
+            "application/json;q=2",
+            "application/json;q=high",
+            "application/",
+        ] {
+            let (status, headers, body) =
+                exchange(&app, query_request(method, accept, query)).await;
+            assert_eq!(
+                (status, content_type(&headers), body.as_ref()),
+                (StatusCode::NOT_ACCEPTABLE, None, &b""[..]),
+                "{method} {accept}"
+            );
+            assert_eq!(headers.get(header::VARY).unwrap(), "Accept");
+        }
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn extraction_errors_do_not_use_the_graphql_response_media_type() {
+    use necrassrs_http::GRAPHQL_JSON;
+
+    let (app, state) = contract_app();
+    let valid = json!({ "query": "{ hello(name: \"Sheri\") }" }).to_string();
+    let oversized = vec![b' '; 2 * 1024 * 1024 + 1];
+    let variables = format!("{}&variables=%5B%5D", get_target("{ __typename }"));
+    for accept in [
+        GRAPHQL_JSON,
+        "application/json",
+        "application/graphql-response+json;q=0, application/json",
+    ] {
+        for (method, target, request_type, body, expected) in [
+            (
+                "POST",
+                "/graphql",
+                Some("application/json"),
+                b"{".to_vec(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "POST",
+                "/graphql",
+                Some("text/plain"),
+                valid.clone().into_bytes(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "POST",
+                "/graphql",
+                None,
+                valid.clone().into_bytes(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "POST",
+                "/graphql",
+                Some("application/json"),
+                oversized.clone(),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                "POST",
+                "/graphql",
+                Some("application/json"),
+                b"{}".to_vec(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "GET",
+                "/graphql",
+                None,
+                Vec::new(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "GET",
+                variables.as_str(),
+                None,
+                Vec::new(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let mut request = HttpRequest::builder()
+                .method(method)
+                .uri(target)
+                .header(header::ACCEPT, accept);
+            if let Some(request_type) = request_type {
+                request = request.header(header::CONTENT_TYPE, request_type);
+            }
+            let (status, headers, _) =
+                exchange(&app, request.body(Body::from(body)).unwrap()).await;
+            assert_eq!(
+                status, expected,
+                "{accept}: {method} {target} {request_type:?}"
+            );
+            assert_ne!(
+                content_type(&headers),
+                Some(GRAPHQL_JSON),
+                "{accept}: {method} {target} {request_type:?}"
+            );
+        }
+    }
+    assert_eq!(state.dispatcher.calls.load(Ordering::SeqCst), 0);
 }
