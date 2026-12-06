@@ -15,11 +15,35 @@ To be released.
     request sends `null` for a variable that has a default value, such as
     `$show: Boolean = true`, so responses to those requests change.
     [[#106]]
+ -  Fixed `Float` variables rejecting integers from 9007199254740991
+    (2^53 − 1) upward. Any integer now rounds to the nearest double, as
+    `Float` literals already did, and only a value that overflows to
+    infinity is rejected. [[#106], [#122]]
+ -  Fixed a `Float` argument reaching the resolver as a double next to the
+    written number, whether it was a literal or a variable; for example,
+    `9007199254740991.0` arrived as `9007199254740990.0`. Float inputs now
+    round to the nearest double. This enables the `serde_json`
+    `float_roundtrip` feature, which Cargo feature unification applies to
+    every use of `serde_json` in the application; `serde_json` documents it as
+    roughly twice as slow at parsing floats. [[#121]]
 
 [#106]: https://github.com/Necrass-Dev/NecrassRs/issues/106
+[#121]: https://github.com/Necrass-Dev/NecrassRs/issues/121
+[#122]: https://github.com/Necrass-Dev/NecrassRs/issues/122
 
 ### reed-compiler
 
+ -  Changed `coerce_variable_values` to accept any integer for a `Float`
+    variable and round it to the nearest double. Integers from
+    9007199254740991 (2^53 − 1) upward, including `i64::MAX`, were
+    rejected. Only a value that overflows to infinity is rejected now.
+    [[#106], [#122]]
+ -  Fixed `Float` input coercion producing a double next to the written
+    number, for variables and for literals; for example,
+    `9007199254740991.0` became `9007199254740990.0`. reed-compiler now
+    enables the `serde_json` `float_roundtrip` feature, which Cargo feature
+    unification applies to every use of `serde_json` in the build; `serde_json`
+    documents it as roughly twice as slow at parsing floats. [[#121]]
  -  Fixed introspection execution including a field under
     `@include(if: $variable)` when the variable's value is null. The field
     is now excluded, as GraphQL September 2026 requires, and
