@@ -1,0 +1,46 @@
+- DOCUMENT@0..53
+    - FRAGMENT_DEFINITION@0..22
+        - fragment_KW@0..8 "fragment"
+        - WHITESPACE@8..9 " "
+        - FRAGMENT_NAME@9..10
+            - NAME@9..10
+                - IDENT@9..10 "F"
+        - WHITESPACE@10..11 " "
+        - TYPE_CONDITION@11..19
+            - on_KW@11..13 "on"
+            - WHITESPACE@13..14 " "
+            - NAMED_TYPE@14..19
+                - NAME@14..19
+                    - IDENT@14..19 "Query"
+        - WHITESPACE@19..20 " "
+        - SELECTION_SET@20..22
+            - L_CURLY@20..21 "{"
+            - R_CURLY@21..22 "}"
+    - WHITESPACE@22..24 "\n\n"
+    - OPERATION_DEFINITION@24..52
+        - SELECTION_SET@24..52
+            - L_CURLY@24..25 "{"
+            - WHITESPACE@25..28 "\n  "
+            - INLINE_FRAGMENT@28..43
+                - SPREAD@28..31 "..."
+                - WHITESPACE@31..32 " "
+                - TYPE_CONDITION@32..40
+                    - on_KW@32..34 "on"
+                    - WHITESPACE@34..35 " "
+                    - NAMED_TYPE@35..40
+                        - NAME@35..40
+                            - IDENT@35..40 "Query"
+                - WHITESPACE@40..41 " "
+                - SELECTION_SET@41..43
+                    - L_CURLY@41..42 "{"
+                    - R_CURLY@42..43 "}"
+            - WHITESPACE@43..46 "\n  "
+            - FRAGMENT_SPREAD@46..50
+                - SPREAD@46..49 "..."
+                - FRAGMENT_NAME@49..50
+                    - NAME@49..50
+                        - IDENT@49..50 "F"
+            - WHITESPACE@50..51 "\n"
+            - R_CURLY@51..52 "}"
+    - WHITESPACE@52..53 "\n"
+recursion limit: 500, high: 2

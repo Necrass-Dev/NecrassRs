@@ -1,0 +1,1 @@
+"description" extend type Query { a: Int }

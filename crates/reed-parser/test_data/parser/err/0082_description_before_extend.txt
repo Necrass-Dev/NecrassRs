@@ -1,0 +1,27 @@
+- DOCUMENT@0..43
+    - ERROR@0..13 "\"description\""
+    - WHITESPACE@13..14 " "
+    - OBJECT_TYPE_EXTENSION@14..42
+        - extend_KW@14..20 "extend"
+        - WHITESPACE@20..21 " "
+        - type_KW@21..25 "type"
+        - WHITESPACE@25..26 " "
+        - NAME@26..31
+            - IDENT@26..31 "Query"
+        - WHITESPACE@31..32 " "
+        - FIELDS_DEFINITION@32..42
+            - L_CURLY@32..33 "{"
+            - WHITESPACE@33..34 " "
+            - FIELD_DEFINITION@34..40
+                - NAME@34..35
+                    - IDENT@34..35 "a"
+                - COLON@35..36 ":"
+                - WHITESPACE@36..37 " "
+                - NAMED_TYPE@37..40
+                    - NAME@37..40
+                        - IDENT@37..40 "Int"
+            - WHITESPACE@40..41 " "
+            - R_CURLY@41..42 "}"
+    - WHITESPACE@42..43 "\n"
+- ERROR@0:13 "Invalid Type System Extension. This extension cannot be applied." "description"
+recursion limit: 500, high: 0
