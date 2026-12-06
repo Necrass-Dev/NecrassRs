@@ -177,8 +177,8 @@ fn collect_fields<'a>(
     grouped_fields: &mut IndexMap<&'a Name, Vec<&'a Field>>,
 ) {
     for selection in selections {
-        if eval_if_arg(selection, SKIP_DIRECTIVE_NAME, ctx.variable_values).unwrap_or(false)
-            || !eval_if_arg(selection, INCLUDE_DIRECTIVE_NAME, ctx.variable_values).unwrap_or(true)
+        if eval_if_arg(selection, SKIP_DIRECTIVE_NAME, ctx.variable_values) == Some(true)
+            || eval_if_arg(selection, INCLUDE_DIRECTIVE_NAME, ctx.variable_values) == Some(false)
         {
             continue;
         }
@@ -241,21 +241,25 @@ fn does_fragment_type_apply(
     }
 }
 
+/// Returns `None` when the directive is absent, otherwise whether its `if`
+/// argument is `true` or a variable whose coerced value is `true`. A null or
+/// missing variable value is not `true`.
 fn eval_if_arg(
     selection: &Selection,
     directive_name: &str,
     variable_values: &Valid<JsonMap>,
 ) -> Option<bool> {
-    match selection
-        .directives()
-        .get(directive_name)?
-        .specified_argument_by_name("if")?
-        .as_ref()
-    {
-        Value::Boolean(value) => Some(*value),
-        Value::Variable(var) => variable_values.get(var.as_str())?.as_bool(),
-        _ => None,
-    }
+    let directive = selection.directives().get(directive_name)?;
+    let condition = directive
+        .specified_argument_by_name("if")
+        .is_some_and(|value| match value.as_ref() {
+            Value::Boolean(value) => *value,
+            Value::Variable(var) => variable_values
+                .get(var.as_str())
+                .is_some_and(|value| value.as_bool() == Some(true)),
+            _ => false,
+        });
+    Some(condition)
 }
 
 /// <https://spec.graphql.org/October2021/#ExecuteField()>

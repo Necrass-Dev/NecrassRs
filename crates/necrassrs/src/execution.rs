@@ -2685,21 +2685,28 @@ fn is_builtin_scalar(name: &Name) -> bool {
     matches!(name.as_str(), "Int" | "Float" | "String" | "Boolean" | "ID")
 }
 
+/// Returns `None` when the directive is absent, otherwise whether its `if`
+/// argument is `true` or a variable whose coerced value is `true`. A null or
+/// missing variable value is not `true`.
 fn directive_condition(selection: &Selection, name: &str, variables: &JsonMap) -> Option<bool> {
-    let value = selection
-        .directives()
-        .get(name)?
-        .specified_argument_by_name("if")?;
+    let directive = selection.directives().get(name)?;
+    let condition = directive
+        .specified_argument_by_name("if")
+        .is_some_and(|value| match value.as_ref() {
+            Value::Boolean(value) => *value,
+            Value::Variable(name) => variables
+                .get(name.as_str())
+                .is_some_and(|value| value.as_bool() == Some(true)),
+            _ => false,
+        });
 
-    match value.as_ref() {
-        Value::Boolean(value) => Some(*value),
-        Value::Variable(name) => variables.get(name.as_str())?.as_bool(),
-        _ => None,
-    }
+    Some(condition)
 }
 
+/// CollectFields: skip when `@skip` is `true`; include under `@include` only
+/// when it is `true`.
 fn should_include(selection: &Selection, variables: &JsonMap) -> bool {
-    !directive_condition(selection, "skip", variables).unwrap_or(false)
+    directive_condition(selection, "skip", variables) != Some(true)
         && directive_condition(selection, "include", variables).unwrap_or(true)
 }
 
