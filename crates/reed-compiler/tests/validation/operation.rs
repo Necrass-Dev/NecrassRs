@@ -204,6 +204,59 @@ fragment More on Subscription {
         .unwrap();
 }
 
+fn subscription_errors(operations: &str) -> Vec<String> {
+    let input =
+        format!("type Query {{ a: Int }}\ntype Subscription {{ t: Int u: Int }}\n{operations}");
+    match Parser::new().parse_mixed_validate(input, "schema.graphql") {
+        Ok(_) => Vec::new(),
+        Err(err) => err
+            .iter()
+            .map(|diagnostic| diagnostic.error.to_string())
+            .collect(),
+    }
+}
+
+#[test]
+fn subscription_rejects_an_empty_root_selection_set() {
+    assert_eq!(
+        subscription_errors("subscription { }"),
+        ["anonymous subscription must select exactly one root field"]
+    );
+    assert_eq!(
+        subscription_errors("subscription sub { }"),
+        ["subscription `sub` must select exactly one root field"]
+    );
+}
+
+#[test]
+fn subscription_rejects_zero_root_fields_through_fragments() {
+    assert_eq!(
+        subscription_errors("subscription { ...F } fragment F on Subscription { }"),
+        ["anonymous subscription must select exactly one root field"]
+    );
+    assert_eq!(
+        subscription_errors("subscription { ... on Subscription { } }"),
+        ["anonymous subscription must select exactly one root field"]
+    );
+}
+
+#[test]
+fn subscription_root_field_count_controls() {
+    assert!(subscription_errors("subscription { t }").is_empty());
+    assert!(
+        subscription_errors("subscription { ...F } fragment F on Subscription { t }").is_empty()
+    );
+    assert_eq!(
+        subscription_errors("subscription sub { t u }"),
+        ["subscription `sub` can only have one root field"]
+    );
+    // A root field dropped as undefined still counts as the single root field.
+    assert_eq!(
+        subscription_errors("subscription { missing }"),
+        ["type `Subscription` does not have a field `missing`"]
+    );
+}
+
 #[test]
 fn it_validates_fields_in_operations() {
     let input = r#"
