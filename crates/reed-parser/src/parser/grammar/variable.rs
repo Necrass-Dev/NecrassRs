@@ -1,3 +1,4 @@
+use crate::parser::grammar::description;
 use crate::parser::grammar::directive;
 use crate::parser::grammar::name;
 use crate::parser::grammar::ty;
@@ -8,32 +9,47 @@ use crate::SyntaxKind;
 use crate::TokenKind;
 use crate::S;
 use crate::T;
+use std::ops::ControlFlow;
 
-/// See: https://spec.graphql.org/October2021/#VariableDefinitions
+/// See: https://spec.graphql.org/September2026/#VariableDefinitions
 ///
 /// *VariableDefinitions*:
-///     **(** VariableDefinition* **)**
+///     **(** VariableDefinition+ **)**
 pub(crate) fn variable_definitions(p: &mut Parser) {
     let _g = p.start_node(SyntaxKind::VARIABLE_DEFINITIONS);
     p.bump(S!['(']);
 
-    if let Some(T![$]) = p.peek() {
+    if let Some(T![$] | TokenKind::StringValue) = p.peek() {
         variable_definition(p);
     } else {
         p.err("expected a Variable Definition")
     }
-    p.peek_while_kind(T![$], variable_definition);
+    p.peek_while(|p, kind| match kind {
+        T![$] | TokenKind::StringValue => {
+            variable_definition(p);
+            ControlFlow::Continue(())
+        }
+        _ => ControlFlow::Break(()),
+    });
 
     p.expect(T![')'], S![')']);
 }
 
-/// See: https://spec.graphql.org/October2021/#VariableDefinition
+/// See: https://spec.graphql.org/September2026/#VariableDefinition
 ///
 /// *VariableDefinition*:
-///     Variable **:** Type DefaultValue? Directives[Const]?
+///     Description? Variable **:** Type DefaultValue? Directives[Const]?
 pub(crate) fn variable_definition(p: &mut Parser) {
     let _guard = p.start_node(SyntaxKind::VARIABLE_DEFINITION);
-    variable(p);
+    if let Some(TokenKind::StringValue) = p.peek() {
+        description::description(p);
+    }
+    if let Some(T![$]) = p.peek() {
+        variable(p);
+    } else {
+        p.err("expected a Variable");
+        return;
+    }
 
     if let Some(T![:]) = p.peek() {
         p.bump(S![:]);
