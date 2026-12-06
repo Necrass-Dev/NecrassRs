@@ -224,6 +224,9 @@ fn one_of_document_rejects_invalid_selections() {
         "{ inspect(wrapper: {choice: {}}) }",
         "{ inspect(choices: [{number: 1}, {}]) }",
         "query($number: Int) { inspect(choice: {number: $number}) }",
+        // Follows the prose of All Variable Usages Are Allowed ("Variables used for OneOf
+        // Input Object fields must be non-nullable.") rather than the formal algorithm,
+        // which allows a nullable variable with a non-null default (issue #123).
         "query($number: Int = 1) { inspect(choice: {number: $number}) }",
         "query($items: [Int]) { inspect(choice: {items: $items}) }",
         "query($items: [Int]) { inspect(choice: {number: 1, items: $items}) }",

@@ -1,3 +1,4 @@
+mod document_rules;
 mod field_merging;
 mod ignore_builtin_redefinition;
 mod input_object;
