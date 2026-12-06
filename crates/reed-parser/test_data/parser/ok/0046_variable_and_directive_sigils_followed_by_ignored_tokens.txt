@@ -1,0 +1,66 @@
+- DOCUMENT@0..46
+    - OPERATION_DEFINITION@0..45
+        - OPERATION_TYPE@0..5
+            - query_KW@0..5 "query"
+        - WHITESPACE@5..6 " "
+        - NAME@6..7
+            - IDENT@6..7 "Q"
+        - VARIABLE_DEFINITIONS@7..21
+            - L_PAREN@7..8 "("
+            - VARIABLE_DEFINITION@8..20
+                - VARIABLE@8..11
+                    - DOLLAR@8..9 "$"
+                    - WHITESPACE@9..10 " "
+                    - NAME@10..11
+                        - IDENT@10..11 "x"
+                - COLON@11..12 ":"
+                - WHITESPACE@12..13 " "
+                - NAMED_TYPE@13..16
+                    - NAME@13..16
+                        - IDENT@13..16 "Int"
+                - WHITESPACE@16..17 " "
+                - DIRECTIVES@17..20
+                    - DIRECTIVE@17..20
+                        - AT@17..18 "@"
+                        - WHITESPACE@18..19 " "
+                        - NAME@19..20
+                            - IDENT@19..20 "d"
+            - R_PAREN@20..21 ")"
+        - WHITESPACE@21..22 " "
+        - DIRECTIVES@22..25
+            - DIRECTIVE@22..25
+                - AT@22..23 "@"
+                - WHITESPACE@23..24 " "
+                - NAME@24..25
+                    - IDENT@24..25 "d"
+        - WHITESPACE@25..26 " "
+        - SELECTION_SET@26..45
+            - L_CURLY@26..27 "{"
+            - WHITESPACE@27..30 "\n  "
+            - FIELD@30..43
+                - NAME@30..31
+                    - IDENT@30..31 "f"
+                - ARGUMENTS@31..39
+                    - L_PAREN@31..32 "("
+                    - ARGUMENT@32..38
+                        - NAME@32..33
+                            - IDENT@32..33 "a"
+                        - COLON@33..34 ":"
+                        - WHITESPACE@34..35 " "
+                        - VARIABLE@35..38
+                            - DOLLAR@35..36 "$"
+                            - WHITESPACE@36..37 " "
+                            - NAME@37..38
+                                - IDENT@37..38 "x"
+                    - R_PAREN@38..39 ")"
+                - WHITESPACE@39..40 " "
+                - DIRECTIVES@40..43
+                    - DIRECTIVE@40..43
+                        - AT@40..41 "@"
+                        - WHITESPACE@41..42 " "
+                        - NAME@42..43
+                            - IDENT@42..43 "d"
+            - WHITESPACE@43..44 "\n"
+            - R_CURLY@44..45 "}"
+    - WHITESPACE@45..46 "\n"
+recursion limit: 500, high: 1
