@@ -945,8 +945,13 @@ where
             options.introspection_node_limit,
         ) {
             Ok(response) => {
-                introspection_data = response.data.unwrap_or_default();
                 errors = response.errors;
+                let Some(data) = response.data else {
+                    // An error under a non-null introspection field reached the root,
+                    // so the response data is null whatever the other fields return.
+                    return Response::execution(None, errors);
+                };
+                introspection_data = data;
             }
             Err(error) => {
                 telemetry::record_request_error();
