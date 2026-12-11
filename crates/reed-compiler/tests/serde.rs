@@ -229,4 +229,31 @@ fn test_serde_deserialization_errors() {
             r#"invalid value: string "+3.5", expected a string in GraphQL FloatValue syntax at line 1 column 6"#
         ]],
     );
+    assert_err::<ast::FloatValue>(
+        r#""1e""#,
+        expect![[
+            r#"invalid value: string "1e", expected a string in GraphQL FloatValue syntax at line 1 column 4"#
+        ]],
+    );
+    assert_err::<ast::FloatValue>(
+        r#""1.5E+""#,
+        expect![[
+            r#"invalid value: string "1.5E+", expected a string in GraphQL FloatValue syntax at line 1 column 7"#
+        ]],
+    );
+    assert_err::<ast::FloatValue>(
+        r#""1e-""#,
+        expect![[
+            r#"invalid value: string "1e-", expected a string in GraphQL FloatValue syntax at line 1 column 5"#
+        ]],
+    );
+}
+
+#[test]
+fn test_serde_float_value_exponent_converts() {
+    for (input, expected) in [("1e5", 1e5), ("1.5E-3", 1.5e-3), ("-0.25e+2", -25.0)] {
+        let json = format!("\"{input}\"");
+        let value: ast::FloatValue = serde_json::from_str(&json).unwrap();
+        assert_eq!(value.try_to_f64().ok(), Some(expected), "{input}");
+    }
 }

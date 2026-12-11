@@ -490,6 +490,9 @@ pub struct FloatValue(String);
 
 /// Error type of [`IntValue::try_to_f64`] an  [`FloatValue::try_to_f64`]
 /// for conversions that overflow `f64` and would be “rounded” to infinity.
+///
+/// Also returned for a value whose text does not parse as `f64`, which only
+/// happens when `new_parsed` was given text outside the GraphQL grammar.
 #[derive(Clone, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct FloatOverflowError {}
