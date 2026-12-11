@@ -1,73 +1,185 @@
 use crate::ast;
 use crate::collections::HashMap;
 use crate::schema::validation::BuiltInScalars;
+use crate::schema::ExtendedType;
 use crate::schema::InputObjectType;
 use crate::validation::diagnostics::DiagnosticData;
 use crate::validation::CycleError;
 use crate::validation::DiagnosticList;
 use crate::validation::RecursionGuard;
+use crate::validation::RecursionLimitError;
 use crate::validation::RecursionStack;
+use crate::validation::DEFAULT_RECURSION_LIMIT;
 use crate::Name;
 use crate::Node;
+use std::collections::VecDeque;
 
-// Implements InputObjectHasUnbreakableCycle from GraphQL September 2026 §3.10.
-struct FindRecursiveInputValue<'a> {
-    schema: &'a crate::Schema,
+/// Returns the input object a field requires a value of before its parent can be finite.
+///
+/// A non-null field of an ordinary input object requires a value. Every field of a OneOf input
+/// object is an alternative that, when chosen, requires a value. List types and nullable fields
+/// of ordinary input objects accept a finite value (an empty list or null), so they never
+/// require one, nor does a field whose type is not an input object.
+fn required_input_object<'s>(
+    schema: &'s crate::Schema,
+    def: &'s ast::InputValueDefinition,
+    one_of: bool,
+) -> Option<&'s Name> {
+    let name = match &*def.ty {
+        ast::Type::NonNullNamed(name) => name,
+        ast::Type::Named(name) if one_of => name,
+        _ => return None,
+    };
+    schema.get_input_object(name).map(|_| name)
 }
 
-impl FindRecursiveInputValue<'_> {
-    fn input_value_definition(
-        &self,
-        seen: &mut RecursionGuard<'_>,
-        def: &Node<ast::InputValueDefinition>,
-        required_by_one_of: bool,
-    ) -> Result<(), CycleError<ast::InputValueDefinition>> {
-        let name = match &*def.ty {
-            ast::Type::NonNullNamed(name) => name,
-            ast::Type::Named(name) if required_by_one_of => name,
-            _ => return Ok(()),
-        };
-        if !seen.contains(name) {
-            if let Some(object_def) = self.schema.get_input_object(name) {
-                self.input_object_definition(seen.push(name)?, object_def)
-                    .map_err(|err| err.trace(def))?
-            }
-        } else {
-            return Err(CycleError::Recursed(vec![def.clone()]));
-        }
-        Ok(())
-    }
+enum Pending {
+    /// An ordinary input object waits for this many required fields to become finite.
+    AllOf(usize),
+    /// A OneOf input object waits for any alternative to become finite.
+    OneOf,
+}
 
-    fn input_object_definition(
-        &self,
-        mut seen: RecursionGuard<'_>,
-        input_object: &InputObjectType,
-    ) -> Result<(), CycleError<ast::InputValueDefinition>> {
-        if input_object.directives.has("oneOf") {
-            let mut cycle = None;
-            for input_value in input_object.fields.values() {
-                match self.input_value_definition(&mut seen, input_value, true) {
-                    Ok(()) => return Ok(()),
-                    Err(error) => cycle = Some(error),
+/// Implements InputObjectHasUnbreakableCycle from GraphQL September 2026 §3.10 for every input
+/// object of a schema at once.
+///
+/// The input objects that accept a finite value form the least fixed point of: an ordinary input
+/// object is finite when every input object its fields require is finite, and a OneOf input
+/// object is finite when any alternative is finite or requires no input object. A worklist
+/// computes it in time linear in the number of fields, so the result does not depend on the
+/// path a type is reached through and shared references are not revisited per path.
+pub(crate) struct InputObjectCycles {
+    /// Finite input objects, with the number of input object names on the path to the deepest
+    /// required field of their shallowest finite value, counting the input object itself.
+    depth: HashMap<Name, usize>,
+    /// For every input object without a finite value, the field whose type also lacks one and
+    /// that the reported cycle trace follows, with the input object it references.
+    blocked_by: HashMap<Name, (Node<ast::InputValueDefinition>, Name)>,
+}
+
+impl InputObjectCycles {
+    pub(crate) fn new(schema: &crate::Schema) -> Self {
+        let mut pending: HashMap<&Name, Pending> = HashMap::default();
+        let mut referrers: HashMap<&Name, Vec<&Name>> = HashMap::default();
+        let mut depth: HashMap<Name, usize> = HashMap::default();
+        let mut queue = VecDeque::new();
+
+        for (name, ty) in &schema.types {
+            let ExtendedType::InputObject(input_object) = ty else {
+                continue;
+            };
+            let one_of = input_object.directives.has("oneOf");
+            let mut required = 0;
+            let mut has_free_alternative = input_object.fields.is_empty();
+            for field in input_object.fields.values() {
+                match required_input_object(schema, field, one_of) {
+                    Some(target) => {
+                        required += 1;
+                        referrers.entry(target).or_default().push(name);
+                    }
+                    None => has_free_alternative = true,
                 }
             }
-            return cycle.map_or(Ok(()), Err);
+            let finite = if one_of {
+                has_free_alternative
+            } else {
+                required == 0
+            };
+            if finite {
+                depth.insert(name.clone(), 1);
+                queue.push_back(name);
+            } else if one_of {
+                pending.insert(name, Pending::OneOf);
+            } else {
+                pending.insert(name, Pending::AllOf(required));
+            }
         }
 
-        for input_value in input_object.fields.values() {
-            self.input_value_definition(&mut seen, input_value, false)?;
+        // First-in, first-out processing finalizes input objects in nondecreasing depth order.
+        // A OneOf input object therefore takes the depth of its shallowest finite alternative,
+        // and an ordinary input object the depth of its deepest required field.
+        while let Some(name) = queue.pop_front() {
+            let next_depth = depth[name].saturating_add(1);
+            for &referrer in referrers.get(name).into_iter().flatten() {
+                if depth.contains_key(referrer) {
+                    continue;
+                }
+                let now_finite = match pending.get_mut(referrer) {
+                    Some(Pending::OneOf) => true,
+                    Some(Pending::AllOf(remaining)) => {
+                        *remaining -= 1;
+                        *remaining == 0
+                    }
+                    None => false,
+                };
+                if now_finite {
+                    depth.insert(referrer.clone(), next_depth);
+                    queue.push_back(referrer);
+                }
+            }
         }
 
-        Ok(())
+        // Every field of a OneOf input object without a finite value references another such
+        // input object; follow the last one, as earlier alternatives were tried first. An ordinary
+        // input object follows its first required field without a finite value.
+        let mut blocked_by = HashMap::default();
+        for (name, pending) in pending {
+            if depth.contains_key(name) {
+                continue;
+            }
+            let Some(input_object) = schema.get_input_object(name) else {
+                continue;
+            };
+            let one_of = matches!(pending, Pending::OneOf);
+            let mut blocking = input_object.fields.values().filter_map(|field| {
+                required_input_object(schema, field, one_of)
+                    .filter(|target| !depth.contains_key(*target))
+                    .map(|target| (field.node.clone(), target.clone()))
+            });
+            let edge = if one_of {
+                blocking.next_back()
+            } else {
+                blocking.next()
+            };
+            if let Some(edge) = edge {
+                blocked_by.insert(name.clone(), edge);
+            }
+        }
+
+        Self { depth, blocked_by }
     }
 
     fn check(
-        schema: &crate::Schema,
+        &self,
         input_object: &InputObjectType,
     ) -> Result<(), CycleError<ast::InputValueDefinition>> {
+        if let Some(&depth) = self.depth.get(&input_object.name) {
+            return if depth > DEFAULT_RECURSION_LIMIT {
+                Err(CycleError::Limit(RecursionLimitError {}))
+            } else {
+                Ok(())
+            };
+        }
         let mut recursion_stack = RecursionStack::with_root(input_object.name.clone());
-        FindRecursiveInputValue { schema }
-            .input_object_definition(recursion_stack.guard(), input_object)
+        self.trace_cycle(recursion_stack.guard(), &input_object.name)
+    }
+
+    /// Follows the fields that lack a finite value until one returns to an input object on the
+    /// current path. Each input object without a finite value has exactly one such field to
+    /// follow, so this walks a single path bounded by the recursion limit.
+    fn trace_cycle(
+        &self,
+        mut seen: RecursionGuard<'_>,
+        name: &Name,
+    ) -> Result<(), CycleError<ast::InputValueDefinition>> {
+        let Some((field, target)) = self.blocked_by.get(name) else {
+            return Ok(());
+        };
+        if seen.contains(target) {
+            return Err(CycleError::Recursed(vec![field.clone()]));
+        }
+        self.trace_cycle(seen.push(target)?, target)
+            .map_err(|err| err.trace(field))
     }
 }
 
@@ -75,6 +187,7 @@ pub(crate) fn validate_input_object_definition(
     diagnostics: &mut DiagnosticList,
     schema: &crate::Schema,
     built_in_scalars: &mut BuiltInScalars,
+    cycles: &InputObjectCycles,
     input_object: &Node<InputObjectType>,
 ) {
     super::directive::validate_directives(
@@ -126,7 +239,7 @@ pub(crate) fn validate_input_object_definition(
         }
     }
 
-    match FindRecursiveInputValue::check(schema, input_object) {
+    match cycles.check(input_object) {
         Ok(_) => {}
         Err(CycleError::Recursed(trace)) => diagnostics.push(
             input_object.location(),

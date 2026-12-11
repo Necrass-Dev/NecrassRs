@@ -348,3 +348,104 @@ query {
     let schema = Schema::parse_and_validate(schema, "schema.graphql").unwrap();
     ExecutableDocument::parse_and_validate(&schema, input_executable, "query.graphql").unwrap();
 }
+
+/// Validates a schema on another thread and fails when validation does not finish in time,
+/// instead of hanging the test run on work that grows exponentially.
+fn validate_in_time(schema: String) -> Result<(), Vec<String>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = Schema::parse_and_validate(schema, "schema.graphql")
+            .map(drop)
+            .map_err(|errors| {
+                errors
+                    .errors
+                    .iter()
+                    .map(|error| error.to_json().message)
+                    .collect()
+            });
+        let _ = sender.send(result);
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("validation must not revisit shared references once per path")
+}
+
+/// Input objects `Shared0` to `Shared{levels}` where every level references the next one through
+/// two required fields. Every path is at most `levels + 1` names long, but the number of paths
+/// doubles with each level.
+fn build_input_object_dag(levels: usize) -> String {
+    let mut schema = String::from("type Query { field(arg: Shared0): Int }\n");
+    for i in 0..levels {
+        let next = i + 1;
+        schema.push_str(&format!(
+            "input Shared{i} {{ left: Shared{next}! right: Shared{next}! }}\n"
+        ));
+    }
+    schema.push_str(&format!("input Shared{levels} {{ leaf: Int }}\n"));
+    schema
+}
+
+#[test]
+fn input_object_reference_dags_are_validated_once_per_type() {
+    validate_in_time(build_input_object_dag(31)).expect("the input objects are not recursive");
+}
+
+#[test]
+fn directive_argument_input_object_dags_are_validated_once_per_type() {
+    let mut schema = build_input_object_dag(31);
+    schema.push_str("directive @shared(arg: Shared0) on FIELD_DEFINITION\n");
+    validate_in_time(schema).expect("the directive is not recursive");
+}
+
+#[test]
+fn directive_reference_dags_are_validated_once_per_definition() {
+    // Every directive takes two arguments of a scalar that applies the previous directive.
+    let mut schema = String::from(
+        "type Query { field: Int }\ndirective @shared0 on SCALAR\nscalar Shared0 @shared0\n",
+    );
+    for i in 1..=30 {
+        let previous = i - 1;
+        schema.push_str(&format!(
+            "directive @shared{i}(left: Shared{previous}, right: Shared{previous}) on SCALAR\n\
+             scalar Shared{i} @shared{i}\n"
+        ));
+    }
+    validate_in_time(schema).expect("the directives are not recursive");
+}
+
+#[test]
+fn one_of_reference_dags_without_a_finite_value_are_rejected_once_per_type() {
+    // Every alternative leads to the next level, and the last level only leads back to the first,
+    // so no input object accepts a finite value and every alternative of every level fails.
+    let levels = 30;
+    let mut schema = String::from("type Query { field(arg: Shared0): Int }\n");
+    for i in 0..levels {
+        let next = i + 1;
+        schema.push_str(&format!(
+            "input Shared{i} @oneOf {{ left: Shared{next} right: Shared{next} }}\n"
+        ));
+    }
+    schema.push_str(&format!(
+        "input Shared{levels} @oneOf {{ back: Shared0 }}\n"
+    ));
+
+    let errors = validate_in_time(schema).expect_err("no input object has a finite value");
+    let expected: Vec<_> = (0..=levels)
+        .map(|i| format!("`Shared{i}` input object cannot reference itself"))
+        .collect();
+    assert_eq!(errors, expected);
+}
+
+#[test]
+fn one_of_alternative_through_a_type_on_the_current_path_is_finite() {
+    // `Through` is first reached from `Choice`, which is still being checked at that point. It
+    // has a finite value once `Choice` chooses `value`, so `Root` must accept a finite value too.
+    validate_in_time(
+        "input Root { choice: Choice! through: Through! } \
+         input Choice @oneOf { through: Through value: Int } \
+         input Through { choice: Choice! } \
+         type Query { field(arg: Root): Int }"
+            .to_string(),
+    )
+    .expect("every input object has a finite value");
+}
