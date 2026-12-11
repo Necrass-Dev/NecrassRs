@@ -35,3 +35,16 @@ fn test_invalid_field_type() {
         }
     }
 }
+
+#[test]
+fn test_field_type_without_a_type() {
+    for input in ["", "!", " Int"] {
+        match Type::parse(input, "field_type.graphql") {
+            Ok(parsed) => panic!("{input:?} should fail to parse, instead got `{parsed}`"),
+            Err(diag) => {
+                let errors = diag.to_string();
+                assert!(errors.contains("expected a type"), "{errors}");
+            }
+        }
+    }
+}
