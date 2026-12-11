@@ -1,0 +1,53 @@
+name: GraphiQL bundle
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/necrassrs-http/graphiql/**"
+      - "crates/necrassrs-http/src/graphiql.html"
+      - ".github/workflows/graphiql.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/necrassrs-http/graphiql/**"
+      - "crates/necrassrs-http/src/graphiql.html"
+      - ".github/workflows/graphiql.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    name: Reproduce committed page
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/necrassrs-http/graphiql
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install bundle tools
+        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          working_directory: crates/necrassrs-http/graphiql
+
+      - name: Install locked packages
+        run: pnpm install --frozen-lockfile
+
+      - name: Rebuild the GraphiQL page
+        run: pnpm build
+
+      # The page is committed so that crate users never need Node. It must be
+      # exactly what the locked packages and build script produce.
+      - name: Compare with the committed page
+        run: |
+          if ! git diff --quiet -- ../src/graphiql.html; then
+            git diff --stat -- ../src/graphiql.html
+            echo "::error file=crates/necrassrs-http/src/graphiql.html::The committed page differs from a rebuild. Run 'pnpm install --frozen-lockfile && pnpm build' in crates/necrassrs-http/graphiql and commit the result."
+            exit 1
+          fi

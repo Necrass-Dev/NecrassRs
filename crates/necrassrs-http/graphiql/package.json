@@ -1,0 +1,19 @@
+{
+  "name": "necrassrs-graphiql-bundle",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@graphiql/react": "0.39.0",
+    "@graphiql/toolkit": "0.12.1",
+    "graphiql": "5.4.0",
+    "graphql": "17.0.2",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

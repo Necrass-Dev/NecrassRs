@@ -24,17 +24,13 @@ use serde::Deserialize;
 
 /// Returns the built-in GraphiQL page for an application-selected endpoint.
 ///
-/// Register this on an application-owned GET route. Assets load from pinned CDN
-/// URLs; the endpoint is escaped for its HTML attribute. This helper neither
-/// registers the GraphQL endpoint nor changes runtime introspection settings.
+/// Register this on an application-owned GET route. The page inlines GraphiQL and
+/// its browser assets and loads no code from other origins; see
+/// [`necrassrs_http::graphiql_html`] for its Content Security Policy. The endpoint
+/// is escaped for its HTML attribute. This helper neither registers the GraphQL
+/// endpoint nor changes runtime introspection settings.
 pub fn graphiql_html(endpoint_url: &str) -> Html {
-    let endpoint_url = endpoint_url
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    Html::new(include_str!("graphiql.html").replace("__NECRASSRS_ENDPOINT__", &endpoint_url))
+    Html::new(necrassrs_http::graphiql_html(endpoint_url))
 }
 
 /// A GraphQL request parsed from GET parameters or an Actix JSON request body.

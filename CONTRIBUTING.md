@@ -57,6 +57,30 @@ affected code path is unreachable or acceptable and links the issue that tracks
 removing the entry. An advisory in NecrassRs's own code is handled under
 [`SECURITY.md`](SECURITY.md), not through this check.
 
+### Update the GraphiQL page
+
+The built-in GraphiQL page is `crates/necrassrs-http/src/graphiql.html`, a
+single self-contained file generated from the locked npm packages in
+`crates/necrassrs-http/graphiql/`. The page is committed so that building a
+NecrassRs application or publishing a crate never needs Node; the `graphiql/`
+directory is excluded from the published crate. Do not edit the page by hand.
+
+To change GraphiQL or its dependencies, edit `package.json`, `entry.js`,
+`template.html`, or `build.mjs` and regenerate the page with the Node and pnpm
+versions pinned in that directory's `mise.toml`:
+
+```sh
+cd crates/necrassrs-http/graphiql
+pnpm install --frozen-lockfile   # or `pnpm install` after changing package.json
+pnpm build
+```
+
+Commit the lockfile and the regenerated page together. The GraphiQL bundle
+workflow rebuilds the page from the lockfile and fails when the result differs
+from the committed file. Open the page from an example server and run a query
+before submitting; the Rust tests check the page structure, not that GraphiQL
+starts in a browser.
+
 ## Write changelog fragments
 
 ### Set up Sacho

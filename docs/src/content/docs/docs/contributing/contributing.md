@@ -21,7 +21,7 @@ in `src`. Rust implementations do not update SDL.
 | `reed-compiler`                     | Schema and executable models, validation, introspection, and variable coercion.                        |
 | `necrassrs`                         | Request preparation, field-argument processing, resolver dispatch, execution, and response completion. |
 | `necrassrs-build`                   | SDL discovery, code generation, Cargo rebuild tracking, and resolver source synchronization.           |
-| `necrassrs-http`                    | Framework-independent response media negotiation.                                                      |
+| `necrassrs-http`                    | Framework-independent response media negotiation and the built-in GraphiQL page.                       |
 | `necrassrs-axum`, `necrassrs-actix` | Native HTTP extraction, response conversion, and GraphiQL helpers.                                     |
 | `necrassrs-cli`                     | The `necrass` initializer and starter templates.                                                       |
 

@@ -128,7 +128,7 @@ The response is:
 { "data": { "hello": "Hello, Sheri" } }
 ```
 
-GraphiQL loads browser assets from `esm.sh` and needs network access. See
+The GraphiQL page is bundled with NecrassRs and works without network access. See
 [Introspection and GraphiQL](/docs/graphiql/) for UI and introspection settings.
 
 ## From schema to implementation

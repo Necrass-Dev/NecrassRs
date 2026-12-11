@@ -132,9 +132,11 @@ struct SseOnly;
 
 /// A GraphiQL page configured to send requests to an application-owned endpoint.
 ///
-/// Mount this response on an application-chosen GET route. Browser assets load
-/// from the version-pinned esm.sh URLs in the page and require network access.
-/// The endpoint is escaped for its HTML attribute; this function does not create
+/// Mount this response on an application-chosen GET route. The page inlines
+/// GraphiQL and its browser assets, loads no code from other origins, and works
+/// without network access beyond the endpoint. See
+/// [`necrassrs_http::graphiql_html`] for its Content Security Policy. The
+/// endpoint is escaped for its HTML attribute; this function does not create
 /// the POST route or change runtime introspection settings. Gate or omit the UI
 /// route when it should not be exposed in a deployment.
 ///
@@ -145,13 +147,7 @@ struct SseOnly;
 ///     .route("/playground", get(|| async { graphiql_html("/graphql") }));
 /// ```
 pub fn graphiql_html(endpoint_url: &str) -> Html<String> {
-    let endpoint_url = endpoint_url
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    Html(include_str!("graphiql.html").replace("__NECRASSRS_ENDPOINT__", &endpoint_url))
+    Html(necrassrs_http::graphiql_html(endpoint_url))
 }
 
 /// A GraphQL request parsed from GET parameters or an Axum JSON request body.
