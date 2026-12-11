@@ -1,10 +1,10 @@
 Changelog
 =========
 
-Unreleased
-----------
+Version 0.4.13
+--------------
 
-To be released.
+Released on December 11, 2026.
 
 ### necrassrs-build
 
