@@ -221,6 +221,7 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
             path: path.to_owned(),
             original: existing,
             updated: Some(updated),
+            permissions: None,
         });
     }
     // Reject unrepresentable watch paths before any resolver source is written.
@@ -286,6 +287,7 @@ struct ScalarSourceFile {
     source_path: PathBuf,
     target_path: PathBuf,
     existing: Option<String>,
+    permissions: Option<fs::Permissions>,
 }
 
 fn scalar_source_plan(
@@ -314,6 +316,15 @@ fn scalar_source_plan(
         .then(|| read_existing(root, &source_path))
         .transpose()?
         .flatten();
+    // A renamed module is a new file, so carry the original access mode to it.
+    let permissions = existing
+        .is_some()
+        .then(|| fs::symlink_metadata(&source_path).map(|metadata| metadata.permissions()))
+        .transpose()
+        .map_err(|source| BuildError::Io {
+            path: source_path.clone(),
+            source,
+        })?;
     if source_path != target_path && read_existing(root, &target_path)?.is_some() {
         return Err(BuildError::ResolverSource {
             path: target_path,
@@ -331,6 +342,7 @@ fn scalar_source_plan(
             source_path,
             target_path,
             existing,
+            permissions,
         }),
     })
 }
@@ -344,6 +356,7 @@ fn reconcile_scalar_source(
         source_path,
         target_path,
         existing,
+        permissions,
     }) = source
     else {
         return Ok((BTreeSet::new(), false));
@@ -377,12 +390,14 @@ fn reconcile_scalar_source(
                 path: source_path,
                 original: existing,
                 updated: None,
+                permissions: None,
             });
         }
         writes.push(PlannedWrite {
             path: target_path,
             original: None,
             updated,
+            permissions,
         });
     } else if let Some(write) = writes.iter_mut().find(|write| write.path == target_path) {
         write.updated = updated;
@@ -391,6 +406,7 @@ fn reconcile_scalar_source(
             path: target_path,
             original: existing,
             updated,
+            permissions: None,
         });
     }
     Ok((removed, file_removed && scalar_existed))
@@ -811,24 +827,35 @@ struct PlannedWrite {
     path: PathBuf,
     original: Option<String>,
     updated: Option<String>,
+    /// Access mode for the written file when it differs from the destination's
+    /// current mode, such as a module moved from another path.
+    permissions: Option<fs::Permissions>,
 }
 
 fn commit_writes(root: &Path, writes: Vec<PlannedWrite>) -> Result<(), BuildError> {
     commit_writes_with(root, writes, replace_file, |path| fs::remove_file(path))
 }
 
-fn replace_file(path: &Path, source: &str) -> std::io::Result<()> {
+/// Replaces `path` with `source`, applying `permissions` or, when absent, the
+/// destination's current permissions.
+fn replace_file(
+    path: &Path,
+    source: &str,
+    permissions: Option<&fs::Permissions>,
+) -> std::io::Result<()> {
+    let permissions = match permissions {
+        Some(permissions) => Some(permissions.clone()),
+        None => match fs::metadata(path) {
+            Ok(metadata) => Some(metadata.permissions()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        },
+    };
     replace_file_with(
         path,
         source,
-        |_, staged, source| {
-            match fs::metadata(path) {
-                Ok(metadata) => staged.set_permissions(metadata.permissions())?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-            std::io::Write::write_all(staged, source.as_bytes())
-        },
+        permissions.as_ref(),
+        |_, staged, source| std::io::Write::write_all(staged, source.as_bytes()),
         |staged, target| fs::rename(staged, target),
     )
 }
@@ -836,6 +863,7 @@ fn replace_file(path: &Path, source: &str) -> std::io::Result<()> {
 fn replace_file_with(
     path: &Path,
     source: &str,
+    permissions: Option<&fs::Permissions>,
     write_staged: impl FnOnce(&Path, &mut fs::File, &str) -> std::io::Result<()>,
     replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
@@ -846,11 +874,16 @@ fn replace_file_with(
     let (staged_path, mut staged) = loop {
         let sequence = NEXT_STAGING_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let staged_path = parent.join(format!(".necrassrs-{}-{sequence}.tmp", std::process::id()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staged_path)
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Never create the staging file more permissive than its final mode;
+        // a descriptor opened before the mode changes keeps its access.
+        #[cfg(unix)]
+        if let Some(permissions) = permissions {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(permissions.mode() & 0o777);
+        }
+        match options.open(&staged_path) {
             Ok(staged) => break (staged_path, staged),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 127 => {
                 attempt += 1;
@@ -859,7 +892,11 @@ fn replace_file_with(
         }
     };
 
-    let result = write_staged(&staged_path, &mut staged, source);
+    let result = permissions
+        .map_or(Ok(()), |permissions| {
+            staged.set_permissions(permissions.clone())
+        })
+        .and_then(|()| write_staged(&staged_path, &mut staged, source));
     drop(staged);
     let result = result.and_then(|()| replace(&staged_path, path));
     if let Err(error) = result {
@@ -881,17 +918,31 @@ fn replace_file_with(
 fn commit_writes_with(
     root: &Path,
     writes: Vec<PlannedWrite>,
-    mut write_file: impl FnMut(&Path, &str) -> std::io::Result<()>,
+    mut write_file: impl FnMut(&Path, &str, Option<&fs::Permissions>) -> std::io::Result<()>,
     mut remove_file: impl FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), BuildError> {
+    // Original modes, recorded before each write so rollback can recreate
+    // deleted files without widening their access.
+    let mut original_permissions = Vec::with_capacity(writes.len());
     for (index, write) in writes.iter().enumerate() {
         let failure = match read_existing(root, &write.path) {
             Ok(current) if current != write.original => Some(std::io::Error::other(
                 "Resolver source changed during synchronization",
             )),
-            Ok(_) => match &write.updated {
-                Some(updated) => write_file(&write.path, updated).err(),
-                None => remove_file(&write.path).err(),
+            Ok(current) => match current
+                .map(|_| fs::metadata(&write.path).map(|metadata| metadata.permissions()))
+                .transpose()
+            {
+                Ok(permissions) => {
+                    original_permissions.push(permissions);
+                    match &write.updated {
+                        Some(updated) => {
+                            write_file(&write.path, updated, write.permissions.as_ref()).err()
+                        }
+                        None => remove_file(&write.path).err(),
+                    }
+                }
+                Err(error) => Some(error),
             },
             Err(error) => Some(std::io::Error::other(error.to_string())),
         };
@@ -901,6 +952,7 @@ fn commit_writes_with(
         return rollback_writes(
             root,
             &writes[..index],
+            &original_permissions[..index],
             &write.path,
             source,
             &mut write_file,
@@ -913,16 +965,17 @@ fn commit_writes_with(
 fn rollback_writes(
     root: &Path,
     writes: &[PlannedWrite],
+    original_permissions: &[Option<fs::Permissions>],
     failed_path: &Path,
     commit_error: std::io::Error,
-    write_file: &mut impl FnMut(&Path, &str) -> std::io::Result<()>,
+    write_file: &mut impl FnMut(&Path, &str, Option<&fs::Permissions>) -> std::io::Result<()>,
     remove_file: &mut impl FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), BuildError> {
     let mut rollback_failure = None;
-    for write in writes.iter().rev() {
+    for (write, permissions) in writes.iter().zip(original_permissions).rev() {
         let result = match read_existing(root, &write.path) {
             Ok(current) if current == write.updated => match &write.original {
-                Some(original) => write_file(&write.path, original),
+                Some(original) => write_file(&write.path, original, permissions.as_ref()),
                 None => match remove_file(&write.path) {
                     Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
                     result => result,
@@ -1233,6 +1286,7 @@ fn reconcile_external_children_in(
                 path,
                 original: Some(source),
                 updated: Some(updated),
+                permissions: None,
             });
         }
     }
@@ -3639,16 +3693,19 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
                 path: first.clone(),
                 original: Some("first original".to_owned()),
                 updated: Some("first updated".to_owned()),
+                permissions: None,
             },
             PlannedWrite {
                 path: created.clone(),
                 original: None,
                 updated: Some("created".to_owned()),
+                permissions: None,
             },
             PlannedWrite {
                 path: third.clone(),
                 original: Some("third original".to_owned()),
                 updated: Some("third updated".to_owned()),
+                permissions: None,
             },
         ];
         let mut attempts = 0;
@@ -3656,7 +3713,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let error = commit_writes_with(
             &file.directory,
             writes,
-            |path, source| {
+            |path, source, _| {
                 attempts += 1;
                 if attempts == 3 {
                     Err(std::io::Error::other("injected commit failure"))
@@ -3686,11 +3743,13 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
                 path: deleted.clone(),
                 original: Some("deleted original".to_owned()),
                 updated: None,
+                permissions: None,
             },
             PlannedWrite {
                 path: failing.clone(),
                 original: Some("failing original".to_owned()),
                 updated: Some("failing updated".to_owned()),
+                permissions: None,
             },
         ];
         let mut attempts = 0;
@@ -3698,7 +3757,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let error = commit_writes_with(
             &file.directory,
             writes,
-            |path, source| {
+            |path, source, _| {
                 attempts += 1;
                 if attempts == 1 {
                     Err(std::io::Error::other("injected commit failure"))
@@ -3727,11 +3786,13 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
                 path: first.clone(),
                 original: Some("first original".to_owned()),
                 updated: Some("first updated".to_owned()),
+                permissions: None,
             },
             PlannedWrite {
                 path: second.clone(),
                 original: Some("second original".to_owned()),
                 updated: Some("second updated".to_owned()),
+                permissions: None,
             },
         ];
         let mut attempts = 0;
@@ -3739,7 +3800,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let error = commit_writes_with(
             &file.directory,
             writes,
-            |path, source| {
+            |path, source, _| {
                 attempts += 1;
                 fs::write(path, source)?;
                 if attempts == 1 {
@@ -3774,11 +3835,13 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
                 path: first.clone(),
                 original: Some("first original".to_owned()),
                 updated: Some("first updated".to_owned()),
+                permissions: None,
             },
             PlannedWrite {
                 path: second.clone(),
                 original: Some("second original".to_owned()),
                 updated: Some("second updated".to_owned()),
+                permissions: None,
             },
         ];
         let mut attempts = 0;
@@ -3786,7 +3849,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let error = commit_writes_with(
             &file.directory,
             writes,
-            |path, source| {
+            |path, source, _| {
                 attempts += 1;
                 if attempts == 2 {
                     fs::write(&first, "first concurrent edit")?;
@@ -3817,6 +3880,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let error = replace_file_with(
             &target,
             "updated",
+            None,
             |staged: &Path, file: &mut fs::File, source: &str| {
                 staged_path = Some(staged.to_owned());
                 std::io::Write::write_all(file, &source.as_bytes()[..3])?;
@@ -3852,16 +3916,19 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
                 path: first.clone(),
                 original: Some("first original".to_owned()),
                 updated: Some("first updated".to_owned()),
+                permissions: None,
             },
             PlannedWrite {
                 path: second.clone(),
                 original: Some("second original".to_owned()),
                 updated: Some("second updated".to_owned()),
+                permissions: None,
             },
             PlannedWrite {
                 path: third.clone(),
                 original: Some("third original".to_owned()),
                 updated: Some("third updated".to_owned()),
+                permissions: None,
             },
         ];
         let mut attempts = 0;
@@ -3869,7 +3936,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let error = commit_writes_with(
             &file.directory,
             writes,
-            |path, source| {
+            |path, source, _| {
                 attempts += 1;
                 match attempts {
                     3 => Err(std::io::Error::other("injected commit failure")),
@@ -4443,6 +4510,99 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
             assert!(scalars.contains(expected), "missing `{expected}`");
         }
         assert!(!scalars.contains("unimplemented!"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renamed_scalar_module_keeps_original_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let file = ResolverFile::new();
+        file.synchronize("scalar Token\ntype Query { token: Token! }")
+            .unwrap();
+        let source = file.directory.join("resolvers/scalars.rs");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+
+        file.synchronize(
+            "scalar Token scalar scalars type Query { token: Token! module: scalars! }",
+        )
+        .unwrap();
+
+        let target = file.directory.join("resolvers/_scalars.rs");
+        assert!(!source.exists());
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_restores_deleted_file_with_original_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let file = ResolverFile::new();
+        let deleted = file.directory.join("deleted.rs");
+        let created = file.directory.join("created.rs");
+        fs::write(&deleted, "deleted original").unwrap();
+        fs::set_permissions(&deleted, fs::Permissions::from_mode(0o600)).unwrap();
+        let writes = vec![
+            PlannedWrite {
+                path: deleted.clone(),
+                original: Some("deleted original".to_owned()),
+                updated: None,
+                permissions: None,
+            },
+            PlannedWrite {
+                path: created.clone(),
+                original: None,
+                updated: Some("created".to_owned()),
+                permissions: None,
+            },
+        ];
+        let mut attempts = 0;
+
+        commit_writes_with(
+            &file.directory,
+            writes,
+            |path, source, permissions| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(std::io::Error::other("injected commit failure"))
+                } else {
+                    replace_file(path, source, permissions)
+                }
+            },
+            |path| fs::remove_file(path),
+        )
+        .expect_err("injected commit failure unexpectedly succeeded");
+
+        assert_eq!(fs::read_to_string(&deleted).unwrap(), "deleted original");
+        let mode = fs::metadata(&deleted).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_file_is_restricted_before_contents_are_written() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let file = ResolverFile::new();
+        let target = file.directory.join("target.rs");
+        let mut staged_mode = None;
+
+        replace_file_with(
+            &target,
+            "private",
+            Some(&fs::Permissions::from_mode(0o600)),
+            |staged: &Path, file: &mut fs::File, source: &str| {
+                staged_mode = Some(fs::metadata(staged)?.permissions().mode() & 0o777);
+                std::io::Write::write_all(file, source.as_bytes())
+            },
+            |staged: &Path, target: &Path| fs::rename(staged, target),
+        )
+        .unwrap();
+
+        assert_eq!(staged_mode, Some(0o600));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "private");
     }
 
     #[cfg(unix)]

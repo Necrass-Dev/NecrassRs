@@ -16,6 +16,16 @@ To be released.
     schema directory, or a resolver source path contains a line feed or
     carriage return. Error messages now escape these characters in paths.
     [GHSA-rjpg-79xx-pjh4]
+ -  Fixed resolver synchronization dropping restrictive file permissions when
+    it moves the custom scalar module to a new path, such as from
+    `scalars.rs` to `_scalars.rs` after the schema adds a scalar named
+    `scalars`. The new file was created with the process's default mode, so a
+    module kept at `0600` could become readable by other local users. The
+    moved module now keeps the original file's permissions, and a file
+    restored by rollback after a failed synchronization keeps its original
+    permissions as well. Staging files are created no more permissive than
+    their final mode on Unix.
+    [GHSA-76qw-7c6f-rjvh]
  -  Fixed resolver synchronization following a symbolic link in an ancestor
     directory of a nested resolver module. A link such as `src/resolvers/a`
     combined with inline modules like `mod a { mod b { mod c; } }` let `build`
@@ -27,6 +37,7 @@ To be released.
     [GHSA-mxj9-rq9j-mw6c]
 
 [GHSA-rjpg-79xx-pjh4]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-rjpg-79xx-pjh4
+[GHSA-76qw-7c6f-rjvh]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-76qw-7c6f-rjvh
 [GHSA-mxj9-rq9j-mw6c]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-mxj9-rq9j-mw6c
 
 ### reed-compiler
