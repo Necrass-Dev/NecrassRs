@@ -1242,7 +1242,7 @@ impl FloatValue {
     fn valid_syntax(text: &str) -> bool {
         if let Some((mantissa, exponent)) = text.split_once(['e', 'E']) {
             let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-            if !exponent.bytes().all(|b| b.is_ascii_digit()) {
+            if exponent.is_empty() || !exponent.bytes().all(|b| b.is_ascii_digit()) {
                 return false;
             }
             if let Some((int, fract)) = mantissa.split_once('.') {
@@ -1277,16 +1277,12 @@ impl FloatValue {
 }
 
 fn try_to_f64(text: &str) -> Result<f64, FloatOverflowError> {
-    let parsed = text.parse::<f64>();
-    debug_assert!(parsed.is_ok(), "{}", parsed.unwrap_err());
-    let Ok(float) = parsed else {
-        return Err(FloatOverflowError {});
-    };
-    debug_assert!(!float.is_nan());
-    if float.is_finite() {
-        Ok(float)
-    } else {
-        Err(FloatOverflowError {})
+    // Correctly constructed values always parse. `new_parsed` checks its input
+    // only in debug builds, so report malformed text as an error instead of
+    // asserting on it.
+    match text.parse::<f64>() {
+        Ok(float) if float.is_finite() => Ok(float),
+        _ => Err(FloatOverflowError {}),
     }
 }
 
