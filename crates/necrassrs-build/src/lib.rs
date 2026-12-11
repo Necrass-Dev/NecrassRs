@@ -60,7 +60,9 @@ mod sync;
 /// Relative schema paths are resolved against the process's working directory
 /// (the package root for a Cargo build script). Cargo supplies `OUT_DIR` and
 /// `CARGO_MANIFEST_DIR`; the resolver file is under the latter. Emits Cargo
-/// rebuild directives for the schema directory and discovered files.
+/// rebuild directives for the schema directory and discovered files. Paths
+/// containing a line feed or carriage return are rejected before any directive
+/// is emitted, because Cargo reads build script output one line at a time.
 ///
 /// Retained fields keep their resolver bodies. Deleted and renamed fields lose
 /// their old resolvers only when those are untouched generated stubs. Source is
@@ -69,8 +71,9 @@ mod sync;
 /// # Errors
 ///
 /// Returns [`BuildError`] for missing Cargo environment variables, filesystem
-/// failures, invalid SDL, unsupported generation features, or invalid resolver
-/// source. Invalid SDL and generation errors leave resolver source untouched.
+/// failures, paths that cannot be written into a Cargo directive, invalid SDL,
+/// unsupported generation features, or invalid resolver source. Invalid SDL and
+/// generation errors leave resolver source untouched.
 /// Resolver synchronization rejects symbolic-link destinations and unparseable
 /// source. Generated output is written before resolver synchronization, so an
 /// error does not imply that no files changed. Writes are not atomic, and an
@@ -95,16 +98,15 @@ pub fn build(schema_dir: impl AsRef<Path>) -> Result<(), BuildError> {
 }
 
 fn build_at(schema_dir: &Path, out_dir: &Path, manifest_dir: &Path) -> Result<(), BuildError> {
-    println!("cargo::rerun-if-changed={}", schema_dir.display());
     let mut paths = schema_paths(schema_dir)?;
 
     // Keep generated output deterministic for the same inputs.
     paths.sort();
+    rerun_if_changed(std::iter::once(schema_dir).chain(paths.iter().map(PathBuf::as_path)))?;
 
     let builder = paths
         .into_iter()
         .try_fold(Schema::builder(), |builder, path| {
-            println!("cargo::rerun-if-changed={}", path.display());
             let source = std::fs::read_to_string(&path).map_err(|source| BuildError::Io {
                 path: path.clone(),
                 source,
@@ -162,6 +164,62 @@ fn schema_paths(directory: &Path) -> Result<Vec<PathBuf>, BuildError> {
         })
 }
 
+/// Rejects paths that would end a line of Cargo build script output early.
+///
+/// Cargo splits build script stdout into lines and reads each `cargo::` line as
+/// an instruction, so a line break inside a printed path would let the rest of
+/// the path become a separate instruction.
+pub(crate) fn check_directive_paths<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Result<(), BuildError> {
+    match paths.into_iter().find(|path| {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .any(|byte| matches!(byte, b'\n' | b'\r'))
+    }) {
+        Some(path) => Err(BuildError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "path contains a line break, which Cargo build script directives cannot represent",
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Emits `cargo::rerun-if-changed` for every path, or nothing if any path is
+/// rejected by [`check_directive_paths`].
+pub(crate) fn rerun_if_changed<'a>(
+    paths: impl IntoIterator<Item = &'a Path> + Clone,
+) -> Result<(), BuildError> {
+    check_directive_paths(paths.clone())?;
+    for path in paths {
+        println!("cargo::rerun-if-changed={}", path.display());
+    }
+    Ok(())
+}
+
+/// Displays a path with line breaks escaped so that error reports stay on one
+/// line, including when a build script forwards them as `cargo::error=`.
+struct EscapedPath<'a>(&'a Path);
+
+impl std::fmt::Display for EscapedPath<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::fmt::Write;
+
+        for character in self.0.to_string_lossy().chars() {
+            match character {
+                '\n' => formatter.write_str("\\n")?,
+                '\r' => formatter.write_str("\\r")?,
+                character => formatter.write_char(character)?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A failure while reading inputs, generating contracts, or synchronizing source.
 #[derive(Debug)]
 pub enum BuildError {
@@ -201,11 +259,11 @@ impl std::fmt::Display for BuildError {
                     "Could not read environment variable {variable}: {source}"
                 )
             }
-            Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
+            Self::Io { path, source } => write!(formatter, "{}: {source}", EscapedPath(path)),
             Self::Schema(diagnostics) => std::fmt::Display::fmt(diagnostics, formatter),
             Self::Codegen(error) => std::fmt::Display::fmt(error, formatter),
             Self::ResolverSource { path, source } => {
-                write!(formatter, "{}: {source}", path.display())
+                write!(formatter, "{}: {source}", EscapedPath(path))
             }
         }
     }
@@ -394,5 +452,74 @@ mod tests {
                 .contains("Unsupported return type at Query.query")
         );
         assert!(codegen_error.source().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_schema_paths_that_would_split_cargo_directives() {
+        for (directory_name, file_name) in [
+            ("nested", "a\ncargo::rustc-cfg=injected\nz.graphql"),
+            ("nested\ncargo::rustc-env=INJECTED=1\nx", "a.graphql"),
+            ("nested", "a\rcargo::rustc-cfg=injected\rz.graphql"),
+        ] {
+            let directory = BuildDir::new();
+            let nested = directory.0.join("schema").join(directory_name);
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::create_dir(directory.0.join("out")).unwrap();
+            std::fs::create_dir(directory.0.join("src")).unwrap();
+            std::fs::write(
+                directory.0.join("schema/query.graphql"),
+                "type Query { hello: String! }",
+            )
+            .unwrap();
+            std::fs::write(
+                nested.join(file_name),
+                "extend type Query { extra: String! }",
+            )
+            .unwrap();
+
+            let error = directory.build().unwrap_err();
+            let BuildError::Io { path, source } = &error else {
+                panic!("unexpected error: {error:?}");
+            };
+            assert_eq!(path, &nested.join(file_name));
+            assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+            let message = error.to_string();
+            assert!(!message.contains(['\n', '\r']), "{message:?}");
+            assert!(!directory.0.join("out/necrassrs.rs").exists());
+            assert!(!directory.0.join("src/resolvers.rs").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_resolver_watch_paths_before_writing_source() {
+        let directory = BuildDir::new();
+        let manifest = directory.0.join("app\ncargo::rustc-cfg=injected");
+        std::fs::create_dir_all(directory.0.join("schema")).unwrap();
+        std::fs::create_dir(directory.0.join("out")).unwrap();
+        std::fs::create_dir_all(manifest.join("src")).unwrap();
+        std::fs::write(
+            directory.0.join("schema/query.graphql"),
+            "type Query { hello: String! }",
+        )
+        .unwrap();
+
+        let error = super::build_at(
+            &directory.0.join("schema"),
+            &directory.0.join("out"),
+            &manifest,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                BuildError::Io { path, source }
+                    if path == &manifest.join("src/resolvers.rs")
+                        && source.kind() == std::io::ErrorKind::InvalidInput
+            ),
+            "{error:?}"
+        );
+        assert!(!manifest.join("src/resolvers.rs").exists());
     }
 }

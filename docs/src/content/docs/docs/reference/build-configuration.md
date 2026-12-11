@@ -48,7 +48,10 @@ linked directories, are skipped. A relative `schema_dir` is resolved against the
 package root.
 
 The build emits `cargo::rerun-if-changed` directives for the schema directory
-and each discovered file. The schema must define a Query root.
+and each discovered file. Because Cargo reads build script output one line at a
+time, the build fails before emitting any directive when one of these paths, or
+a resolver source path, contains a line feed or carriage return. The schema must
+define a Query root.
 
 ## Outputs
 

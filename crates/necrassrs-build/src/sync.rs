@@ -221,11 +221,10 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
             updated: Some(updated),
         });
     }
+    // Reject unrepresentable watch paths before any resolver source is written.
+    crate::check_directive_paths(watched_paths.iter().map(PathBuf::as_path))?;
     commit_synchronization(writes, scalar_directory)?;
-    for path in watched_paths {
-        println!("cargo::rerun-if-changed={}", path.display());
-    }
-    Ok(())
+    crate::rerun_if_changed(watched_paths.iter().map(PathBuf::as_path))
 }
 
 struct ScalarSyncPlan {
