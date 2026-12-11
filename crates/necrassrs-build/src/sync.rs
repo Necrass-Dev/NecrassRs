@@ -18,7 +18,9 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
         path: path.to_owned(),
         source,
     };
-    let existing = read_existing(path)?;
+    // Every resolver source read or written must stay beneath the entry's directory.
+    let root = path.parent().unwrap_or(Path::new(""));
+    let existing = read_existing(root, path)?;
     let scalar_plan = scalar_sync_plan(schema, existing.as_deref());
     let query = schema
         .schema_definition
@@ -124,7 +126,7 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
     let ScalarSourcePlan {
         directory: scalar_directory,
         file: scalar_source,
-    } = scalar_source_plan(path, &scalar_plan, &mut watched_paths)?;
+    } = scalar_source_plan(root, path, &scalar_plan, &mut watched_paths)?;
     let updated = match existing
         .as_deref()
         .filter(|source| !source.trim().is_empty())
@@ -186,7 +188,7 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
                 }
         }
         Some(source) => {
-            let external = reconcile_external_modules(path, source, &field_resolvers)?;
+            let external = reconcile_external_modules(root, path, source, &field_resolvers)?;
             watched_paths.extend(external.paths);
             writes.extend(external.writes);
             update_existing(
@@ -223,7 +225,7 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
     }
     // Reject unrepresentable watch paths before any resolver source is written.
     crate::check_directive_paths(watched_paths.iter().map(PathBuf::as_path))?;
-    commit_synchronization(writes, scalar_directory)?;
+    commit_synchronization(root, writes, scalar_directory)?;
     crate::rerun_if_changed(watched_paths.iter().map(PathBuf::as_path))
 }
 
@@ -287,6 +289,7 @@ struct ScalarSourceFile {
 }
 
 fn scalar_source_plan(
+    root: &Path,
     path: &Path,
     scalars: &ScalarSyncPlan,
     watched_paths: &mut BTreeSet<PathBuf>,
@@ -308,10 +311,10 @@ fn scalar_source_plan(
     let target_path = directory.join(format!("{}.rs", scalars.module));
     let directory_exists = source_exists(&directory)?;
     let existing = directory_exists
-        .then(|| read_existing(&source_path))
+        .then(|| read_existing(root, &source_path))
         .transpose()?
         .flatten();
-    if source_path != target_path && read_existing(&target_path)?.is_some() {
+    if source_path != target_path && read_existing(root, &target_path)?.is_some() {
         return Err(BuildError::ResolverSource {
             path: target_path,
             source: syn::Error::new(
@@ -394,6 +397,7 @@ fn reconcile_scalar_source(
 }
 
 fn commit_synchronization(
+    root: &Path,
     writes: Vec<PlannedWrite>,
     scalar_directory: Option<PathBuf>,
 ) -> Result<(), BuildError> {
@@ -405,7 +409,7 @@ fn commit_synchronization(
     }
     let commit = (|| {
         for write in &writes {
-            if read_existing(&write.path)? != write.original {
+            if read_existing(root, &write.path)? != write.original {
                 return Err(BuildError::ResolverSource {
                     path: write.path.clone(),
                     source: syn::Error::new(
@@ -415,7 +419,7 @@ fn commit_synchronization(
                 });
             }
         }
-        commit_writes(writes)
+        commit_writes(root, writes)
     })();
     if let Err(error) = commit {
         if let Some(directory) = scalar_directory
@@ -809,8 +813,8 @@ struct PlannedWrite {
     updated: Option<String>,
 }
 
-fn commit_writes(writes: Vec<PlannedWrite>) -> Result<(), BuildError> {
-    commit_writes_with(writes, replace_file, |path| fs::remove_file(path))
+fn commit_writes(root: &Path, writes: Vec<PlannedWrite>) -> Result<(), BuildError> {
+    commit_writes_with(root, writes, replace_file, |path| fs::remove_file(path))
 }
 
 fn replace_file(path: &Path, source: &str) -> std::io::Result<()> {
@@ -875,12 +879,13 @@ fn replace_file_with(
 }
 
 fn commit_writes_with(
+    root: &Path,
     writes: Vec<PlannedWrite>,
     mut write_file: impl FnMut(&Path, &str) -> std::io::Result<()>,
     mut remove_file: impl FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), BuildError> {
     for (index, write) in writes.iter().enumerate() {
-        let failure = match read_existing(&write.path) {
+        let failure = match read_existing(root, &write.path) {
             Ok(current) if current != write.original => Some(std::io::Error::other(
                 "Resolver source changed during synchronization",
             )),
@@ -894,6 +899,7 @@ fn commit_writes_with(
             continue;
         };
         return rollback_writes(
+            root,
             &writes[..index],
             &write.path,
             source,
@@ -905,6 +911,7 @@ fn commit_writes_with(
 }
 
 fn rollback_writes(
+    root: &Path,
     writes: &[PlannedWrite],
     failed_path: &Path,
     commit_error: std::io::Error,
@@ -913,7 +920,7 @@ fn rollback_writes(
 ) -> Result<(), BuildError> {
     let mut rollback_failure = None;
     for write in writes.iter().rev() {
-        let result = match read_existing(&write.path) {
+        let result = match read_existing(root, &write.path) {
             Ok(current) if current == write.updated => match &write.original {
                 Some(original) => write_file(&write.path, original),
                 None => match remove_file(&write.path) {
@@ -949,6 +956,7 @@ fn rollback_writes(
 }
 
 fn reconcile_external_modules(
+    root: &Path,
     entry_path: &Path,
     entry_source: &str,
     field_resolvers: &[FieldResolver],
@@ -966,6 +974,7 @@ fn reconcile_external_modules(
     let mut writes = Vec::new();
 
     reconcile_external_children(
+        root,
         entry_path,
         &entry,
         &desired,
@@ -982,6 +991,7 @@ fn reconcile_external_modules(
 }
 
 fn reconcile_external_children(
+    root: &Path,
     parent_path: &Path,
     parent: &syn::File,
     desired: &BTreeMap<(String, String), &FieldResolver>,
@@ -995,6 +1005,7 @@ fn reconcile_external_children(
         parent_path.with_extension("")
     };
     reconcile_external_children_in(
+        root,
         parent_path,
         &parent.items,
         &module_directory,
@@ -1005,7 +1016,9 @@ fn reconcile_external_children(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconcile_external_children_in(
+    root: &Path,
     source_path: &Path,
     items: &[Item],
     module_directory: &Path,
@@ -1060,6 +1073,7 @@ fn reconcile_external_children_in(
         let module_name = module.ident.unraw().to_string();
         if let Some((_, inline_items)) = &module.content {
             reconcile_external_children_in(
+                root,
                 source_path,
                 inline_items,
                 &module_directory.join(module_name),
@@ -1102,7 +1116,7 @@ fn reconcile_external_children_in(
                 });
             }
         };
-        let source = read_existing(&path)?.ok_or_else(|| BuildError::Io {
+        let source = read_existing(root, &path)?.ok_or_else(|| BuildError::Io {
             path: path.clone(),
             source: std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -1212,7 +1226,7 @@ fn reconcile_external_children_in(
             path: path.clone(),
             source,
         })?;
-        reconcile_external_children(&path, &ast, desired, fields, paths, writes)?;
+        reconcile_external_children(root, &path, &ast, desired, fields, paths, writes)?;
         paths.insert(path.clone());
         if updated != source {
             writes.push(PlannedWrite {
@@ -1245,16 +1259,14 @@ fn is_cfg_test_module(module: &syn::ItemMod) -> bool {
     })
 }
 
-fn read_existing(path: &Path) -> Result<Option<String>, BuildError> {
+/// Reads a resolver source below `root` without following symbolic links.
+///
+/// `root` and every directory between it and `path` must be real directories,
+/// so a symbolic link in any ancestor cannot redirect synchronization outside
+/// the project.
+fn read_existing(root: &Path, path: &Path) -> Result<Option<String>, BuildError> {
     let read = || -> std::io::Result<Option<String>> {
-        if let Some(parent) = path.parent()
-            && !fs::symlink_metadata(parent)?.file_type().is_dir()
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Resolver parent must be a directory, not a symbolic link",
-            ));
-        }
+        check_source_directories(root, path)?;
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -1269,6 +1281,41 @@ fn read_existing(path: &Path) -> Result<Option<String>, BuildError> {
         path: path.to_owned(),
         source,
     })
+}
+
+fn check_source_directories(root: &Path, path: &Path) -> std::io::Result<()> {
+    let relative = path
+        .parent()
+        .and_then(|parent| parent.strip_prefix(root).ok())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Resolver source must be inside the resolver source directory",
+            )
+        })?;
+    let mut directory = root.to_owned();
+    let mut components = relative.components();
+    loop {
+        if !fs::symlink_metadata(&directory)?.file_type().is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "Resolver parent must be a directory, not a symbolic link: {}",
+                    directory.display()
+                ),
+            ));
+        }
+        match components.next() {
+            None => return Ok(()),
+            Some(std::path::Component::Normal(name)) => directory.push(name),
+            Some(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Resolver source path must not contain special components",
+                ));
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3607,6 +3654,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let mut attempts = 0;
 
         let error = commit_writes_with(
+            &file.directory,
             writes,
             |path, source| {
                 attempts += 1;
@@ -3648,6 +3696,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let mut attempts = 0;
 
         let error = commit_writes_with(
+            &file.directory,
             writes,
             |path, source| {
                 attempts += 1;
@@ -3688,6 +3737,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let mut attempts = 0;
 
         let error = commit_writes_with(
+            &file.directory,
             writes,
             |path, source| {
                 attempts += 1;
@@ -3734,6 +3784,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let mut attempts = 0;
 
         let error = commit_writes_with(
+            &file.directory,
             writes,
             |path, source| {
                 attempts += 1;
@@ -3816,6 +3867,7 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         let mut attempts = 0;
 
         let error = commit_writes_with(
+            &file.directory,
             writes,
             |path, source| {
                 attempts += 1;
@@ -3865,6 +3917,47 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         fs::write(&target, &child_source).unwrap();
         symlink(&target, &child).unwrap();
         let entry_source = file.read();
+
+        assert!(matches!(
+            file.synchronize("type Query { hello: Int! }"),
+            Err(BuildError::Io { path, .. }) if path == child
+        ));
+        assert_eq!(file.read(), entry_source);
+        assert_eq!(fs::read_to_string(target).unwrap(), child_source);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_external_modules_behind_symlinked_ancestors() {
+        use std::os::unix::fs::symlink;
+
+        let file = ResolverFile::new();
+        let child = write_external_resolver(&file, "resolvers/a/b/fields.rs");
+        let child_source = fs::read_to_string(&child).unwrap();
+        let entry_source = r#"
+pub struct Query;
+
+mod a {
+    mod b {
+        mod fields;
+    }
+}
+
+impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
+"#;
+        fs::write(&file.path, entry_source).unwrap();
+
+        // Control: through real directories the nested module is rewritten.
+        file.synchronize("type Query { hello: Int! }").unwrap();
+        assert_ne!(fs::read_to_string(&child).unwrap(), child_source);
+
+        // Move the nested tree outside the resolver directory and link to it.
+        fs::write(&child, &child_source).unwrap();
+        fs::write(&file.path, entry_source).unwrap();
+        let outside = file.directory.join("outside");
+        fs::rename(file.directory.join("resolvers/a"), &outside).unwrap();
+        symlink(&outside, file.directory.join("resolvers/a")).unwrap();
+        let target = outside.join("b/fields.rs");
 
         assert!(matches!(
             file.synchronize("type Query { hello: Int! }"),

@@ -91,8 +91,10 @@ conventional locations:
 
 The build rejects an ambiguous module when both locations exist. It also rejects
 resolver module trees that use `#[path]`, conditional `#[cfg]` or `#[cfg_attr]`,
-`include!`, macro-created modules, symbolic links, or missing module files. A
-plain `#[cfg(test)] mod tests { ... }` is ignored during resolver discovery.
+`include!`, macro-created modules, or missing module files. It also rejects a
+resolver source file that is a symbolic link or that is reached through a
+symbolic link in any directory below `src/`. A plain
+`#[cfg(test)] mod tests { ... }` is ignored during resolver discovery.
 
 Files that are not reachable from `src/resolvers.rs` are not inspected or
 modified.
