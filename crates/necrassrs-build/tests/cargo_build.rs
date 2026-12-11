@@ -742,6 +742,35 @@ fn invalid_sdl_does_not_destroy_existing_implementation() {
     assert_eq!(fs::read(consumer.resolvers()).unwrap(), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn schema_path_line_breaks_do_not_inject_cargo_directives() {
+    let consumer = Consumer::new(include_str!("fixtures/consumer/schema.graphql"));
+    fs::write(
+        consumer.directory.join(
+            "schema/a\ncargo::rustc-env=NECRASSRS_INJECTED=1\ncargo::warning=NECRASSRS_INJECTED\nz.graphql",
+        ),
+        "extend type Query { injected: String }",
+    )
+    .unwrap();
+
+    let build = consumer.build();
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(!build.status.success(), "{stderr}");
+    assert!(
+        stderr.lines().all(|line| {
+            let line = line.trim_start();
+            (!line.starts_with("cargo::") || line.starts_with("cargo::rerun-if-changed="))
+                && !(line.starts_with("warning:") && line.ends_with(": NECRASSRS_INJECTED"))
+        }),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("a\\ncargo::rustc-env=NECRASSRS_INJECTED=1"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn unchanged_sdl_preserves_equivalent_return_type_spelling_and_comments() {
     let consumer = Consumer::new("type Query { hello(name: String!): String! }");
