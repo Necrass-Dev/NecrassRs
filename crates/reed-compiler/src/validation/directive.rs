@@ -18,11 +18,17 @@ use crate::Node;
 /// The way to use it is to call `FindRecursiveDirective::check`.
 struct FindRecursiveDirective<'s> {
     schema: &'s schema::Schema,
+    /// Directives and types already entered from the checked directive. The check only asks
+    /// whether that directive is reachable again, and a reference that was entered before either
+    /// did not reach it or is still on the current path, so each one is entered at most once
+    /// instead of once per path.
+    visited_directives: HashSet<crate::Name>,
+    visited_types: HashSet<crate::Name>,
 }
 
 impl FindRecursiveDirective<'_> {
     fn type_definition(
-        &self,
+        &mut self,
         directive_guard: &mut RecursionGuard<'_>,
         type_guard: &mut RecursionGuard<'_>,
         def: &schema::ExtendedType,
@@ -82,7 +88,7 @@ impl FindRecursiveDirective<'_> {
     }
 
     fn input_value(
-        &self,
+        &mut self,
         directive_guard: &mut RecursionGuard<'_>,
         type_guard: &mut RecursionGuard<'_>,
         input_value: &Node<ast::InputValueDefinition>,
@@ -93,7 +99,9 @@ impl FindRecursiveDirective<'_> {
 
         let type_name = input_value.ty.inner_named_type();
         if let Some(type_def) = self.schema.types.get(type_name) {
-            if type_guard.contains(type_def.name()) {
+            if type_guard.contains(type_def.name())
+                || !self.visited_types.insert(type_def.name().clone())
+            {
                 // input type was already processed
                 return Ok(());
             }
@@ -109,7 +117,7 @@ impl FindRecursiveDirective<'_> {
     }
 
     fn enum_value(
-        &self,
+        &mut self,
         directive_guard: &mut RecursionGuard<'_>,
         type_guard: &mut RecursionGuard<'_>,
         enum_value: &Node<ast::EnumValueDefinition>,
@@ -122,7 +130,7 @@ impl FindRecursiveDirective<'_> {
     }
 
     fn directives(
-        &self,
+        &mut self,
         directive_guard: &mut RecursionGuard<'_>,
         type_guard: &mut RecursionGuard<'_>,
         directives: &[schema::Component<ast::Directive>],
@@ -134,12 +142,15 @@ impl FindRecursiveDirective<'_> {
     }
 
     fn directive(
-        &self,
+        &mut self,
         directive_guard: &mut RecursionGuard<'_>,
         type_guard: &mut RecursionGuard<'_>,
         directive: &Node<ast::Directive>,
     ) -> Result<(), CycleError<ast::Directive>> {
         if !directive_guard.contains(&directive.name) {
+            if !self.visited_directives.insert(directive.name.clone()) {
+                return Ok(());
+            }
             if let Some(def) = self.schema.directive_definitions.get(&directive.name) {
                 let mut new_directive_guard = directive_guard.push(&directive.name)?;
                 self.directive_definition(&mut new_directive_guard, type_guard, def)
@@ -157,7 +168,7 @@ impl FindRecursiveDirective<'_> {
     }
 
     fn directive_definition(
-        &self,
+        &mut self,
         directive_guard: &mut RecursionGuard<'_>,
         type_guard: &mut RecursionGuard<'_>,
         def: &Node<ast::DirectiveDefinition>,
@@ -181,11 +192,12 @@ impl FindRecursiveDirective<'_> {
         let mut directive_guard = directive_stack.guard();
         let mut type_stack = RecursionStack::new();
         let mut type_guard = type_stack.guard();
-        FindRecursiveDirective { schema }.directive_definition(
-            &mut directive_guard,
-            &mut type_guard,
-            directive_def,
-        )
+        FindRecursiveDirective {
+            schema,
+            visited_directives: HashSet::default(),
+            visited_types: HashSet::default(),
+        }
+        .directive_definition(&mut directive_guard, &mut type_guard, directive_def)
     }
 }
 
