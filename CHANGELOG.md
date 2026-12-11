@@ -16,11 +16,28 @@ To be released.
     schema directory, or a resolver source path contains a line feed or
     carriage return. Error messages now escape these characters in paths.
     [GHSA-rjpg-79xx-pjh4]
+ -  Fixed resolver synchronization following a symbolic link in an ancestor
+    directory of a nested resolver module. A link such as `src/resolvers/a`
+    combined with inline modules like `mod a { mod b { mod c; } }` let `build`
+    read and rewrite a Rust file outside the project, because only the
+    immediate parent directory and the file itself were checked. Every
+    directory between `src/` and a resolver source file must now be a real
+    directory, and `build` fails with an `InvalidInput` I/O error before
+    reading or writing when any of them is a symbolic link.
+    [GHSA-mxj9-rq9j-mw6c]
 
 [GHSA-rjpg-79xx-pjh4]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-rjpg-79xx-pjh4
+[GHSA-mxj9-rq9j-mw6c]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-mxj9-rq9j-mw6c
 
 ### reed-compiler
 
+ -  Fixed `FloatValue` deserialization accepting text with an empty exponent,
+    such as `"1e"` or `"1.5E+"`, which made `FloatValue::try_to_f64`,
+    `Value::to_f64`, and validation of `Float` arguments panic in debug builds.
+    Deserialization now rejects such text, and `try_to_f64` returns
+    `FloatOverflowError` for any text that does not parse as `f64` instead of
+    asserting.
+    [GHSA-7xc2-5q76-27p2]
  -  Fixed schema validation taking time exponential in the schema size when
     input objects or directive definitions reference shared types along many
     paths without forming a cycle. A few dozen input objects whose fields
@@ -33,17 +50,8 @@ To be released.
     so a `@oneOf` input object is measured through its shallowest alternative.
     [GHSA-p5c9-r4vx-wfj7]
 
-[GHSA-p5c9-r4vx-wfj7]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-p5c9-r4vx-wfj7
-
- -  Fixed `FloatValue` deserialization accepting text with an empty exponent,
-    such as `"1e"` or `"1.5E+"`, which made `FloatValue::try_to_f64`,
-    `Value::to_f64`, and validation of `Float` arguments panic in debug builds.
-    Deserialization now rejects such text, and `try_to_f64` returns
-    `FloatOverflowError` for any text that does not parse as `f64` instead of
-    asserting.
-    [GHSA-7xc2-5q76-27p2]
-
 [GHSA-7xc2-5q76-27p2]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-7xc2-5q76-27p2
+[GHSA-p5c9-r4vx-wfj7]: https://github.com/Necrass-Dev/NecrassRs/security/advisories/GHSA-p5c9-r4vx-wfj7
 
 ### reed-parser
 
