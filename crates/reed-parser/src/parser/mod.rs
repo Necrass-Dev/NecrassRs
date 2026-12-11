@@ -196,7 +196,7 @@ impl<'input> Parser<'input> {
     /// This is the expected format of the string value of the `type` argument
     /// of some directives like [`@field`](https://specs.apollo.dev/join/v0.3/#@field).
     pub fn parse_type(mut self) -> SyntaxTree<Type> {
-        grammar::ty::ty(&mut self);
+        grammar::ty::root_ty(&mut self);
 
         let builder = Rc::try_unwrap(self.builder)
             .expect("More than one reference to builder left")
@@ -439,6 +439,18 @@ impl<'input> Parser<'input> {
         self.builder.borrow_mut().start_node(kind);
         let guard = NodeGuard::new(self.builder.clone());
         self.skip_ignored();
+
+        guard
+    }
+
+    /// Start the root node of a standalone tree and add pending tokens to it.
+    ///
+    /// Unlike [`Parser::start_node`], this adds pending tokens after starting
+    /// the node, so they become its children instead of siblings of the root.
+    pub(crate) fn start_root_node(&mut self, kind: SyntaxKind) -> NodeGuard {
+        self.builder.borrow_mut().start_node(kind);
+        let guard = NodeGuard::new(self.builder.clone());
+        self.push_ignored();
 
         guard
     }

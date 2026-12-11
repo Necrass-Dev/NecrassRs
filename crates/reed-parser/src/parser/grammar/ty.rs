@@ -32,6 +32,28 @@ pub(crate) fn ty(p: &mut Parser) {
     }
 }
 
+/// Parse a type as the root of a standalone syntax tree.
+///
+/// A syntax tree must have exactly one root node. When the input does not
+/// start with a type, or starts with a lexer error, this reports a syntax
+/// error and produces a `NAMED_TYPE` root without a name instead.
+pub(crate) fn root_ty(p: &mut Parser) {
+    let starts_with_type = matches!(p.peek(), Some(T!['['] | TokenKind::Name));
+    // `peek` queues the tokens of lexer errors that precede the first token.
+    // `ty` would add them before its first node, beside the root.
+    if starts_with_type && p.pending.is_empty() {
+        ty(p);
+        return;
+    }
+
+    // Lexer errors were already reported. Otherwise the first token is not a
+    // type, or the token limit stopped lexing and reported an error.
+    if p.pending.is_empty() {
+        p.err("expected a type");
+    }
+    let _guard = p.start_root_node(SyntaxKind::NAMED_TYPE);
+}
+
 /// Returns the type on success, or the TokenKind that caused an error.
 ///
 /// When errors occur deeper inside nested types like lists, this function
@@ -170,5 +192,37 @@ mutation MyMutation($a: Int, $b: [Int], $c: String!, $d: [Int!]!,
 
         let doc = cst.document();
         assert_eq!(&mutation, &doc.source_string());
+    }
+
+    #[test]
+    fn standalone_input_without_a_leading_type_reports_an_error() {
+        for input in [
+            "",
+            " ",
+            "!",
+            "]",
+            " Int",
+            "\u{1F600}",
+            "\u{1F600}Int",
+            "\"abc",
+        ] {
+            let tree = Parser::new(input).parse_type();
+            assert!(
+                tree.errors().next().is_some(),
+                "{input:?} should report a syntax error"
+            );
+            let cst::Type::NamedType(named) = tree.ty() else {
+                panic!("{input:?} should produce a named type root");
+            };
+            assert!(named.name().is_none(), "{input:?} should have no type name");
+        }
+    }
+
+    #[test]
+    fn standalone_input_reports_a_token_limit_before_the_first_token() {
+        let tree = Parser::new("[Int]!").token_limit(0).parse_type();
+        let messages: Vec<_> = tree.errors().map(|error| error.message()).collect();
+        assert_eq!(messages, ["token limit reached, aborting lexing"]);
+        assert!(matches!(tree.ty(), cst::Type::NamedType(_)));
     }
 }
