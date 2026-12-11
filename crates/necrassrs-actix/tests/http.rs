@@ -416,9 +416,9 @@ async fn built_in_graphiql_uses_the_application_route_and_configured_endpoint() 
     let html = test::read_body(page).await;
     let html = std::str::from_utf8(&html).unwrap();
     assert!(html.contains("data-endpoint=\"/api/graphql\""));
-    assert!(html.contains("rel=\"stylesheet\""));
     assert!(html.contains("type=\"module\""));
-    assert!(html.contains("createGraphiQLFetcher({ url: element.dataset.endpoint })"));
+    assert!(html.contains("http-equiv=\"Content-Security-Policy\""));
+    assert!(!html.contains("esm.sh"));
 
     for (query, expected) in [
         (

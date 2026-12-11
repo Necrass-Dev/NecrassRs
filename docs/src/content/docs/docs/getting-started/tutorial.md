@@ -196,8 +196,8 @@ The response panel shows:
 ```
 
 Use GraphiQL's documentation explorer to browse the generated schema and its
-arguments. The built-in page loads browser assets from a CDN and requires network
-access. See [Introspection and GraphiQL](/docs/graphiql/) for UI configuration and
+arguments. The built-in page is bundled with NecrassRs and needs no network access.
+See [Introspection and GraphiQL](/docs/graphiql/) for UI configuration and
 deployment settings.
 
 ### Query over HTTP

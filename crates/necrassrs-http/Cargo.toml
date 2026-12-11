@@ -10,6 +10,8 @@ description = "Framework-independent GraphQL-over-HTTP helpers for NecrassRs."
 readme = "README.md"
 keywords = ["graphql", "http", "server"]
 categories = ["web-programming::http-server"]
+# The GraphiQL bundle sources only regenerate src/graphiql.html.
+exclude = ["graphiql/"]
 
 [dependencies]
 mime = "0.3"
