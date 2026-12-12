@@ -110,22 +110,22 @@ pub(crate) fn input_value_definition(p: &mut Parser) {
 
     name::name(p);
 
-    if let Some(T![:]) = p.peek() {
-        p.bump(S![:]);
-        match p.peek() {
-            Some(TokenKind::Name) | Some(T!['[']) => {
-                ty::ty(p);
-                if let Some(T![=]) = p.peek() {
-                    value::default_value(p);
-                }
-
-                if let Some(T![@]) = p.peek() {
-                    directive::directives(p, Constness::Const);
-                }
+    let has_colon = p.peek() == Some(T![:]);
+    p.expect(T![:], S![:]);
+    match p.peek() {
+        // Parse the type even when the colon is missing, so a single missing
+        // colon does not end the enclosing definition.
+        Some(TokenKind::Name) | Some(T!['[']) => {
+            ty::ty(p);
+            if let Some(T![=]) = p.peek() {
+                value::default_value(p);
             }
-            _ => p.err("expected a Type"),
+
+            if let Some(T![@]) = p.peek() {
+                directive::directives(p, Constness::Const);
+            }
         }
-    } else {
-        p.err("expected a Name");
+        _ if has_colon => p.err("expected a Type"),
+        _ => {}
     }
 }

@@ -1,0 +1,8 @@
+type Query {
+  field(a Int, b: String): String
+}
+
+input Input {
+  a Int = 1
+  b
+}
