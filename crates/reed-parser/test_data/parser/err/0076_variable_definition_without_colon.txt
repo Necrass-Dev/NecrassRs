@@ -1,22 +1,23 @@
 - DOCUMENT@0..22
-    - OPERATION_DEFINITION@0..14
+    - OPERATION_DEFINITION@0..21
         - OPERATION_TYPE@0..5
             - query_KW@0..5 "query"
         - WHITESPACE@5..6 " "
         - NAME@6..7
             - IDENT@6..7 "Q"
-        - VARIABLE_DEFINITIONS@7..10
+        - VARIABLE_DEFINITIONS@7..15
             - L_PAREN@7..8 "("
-            - VARIABLE_DEFINITION@8..10
+            - VARIABLE_DEFINITION@8..14
                 - VARIABLE@8..10
                     - DOLLAR@8..9 "$"
                     - NAME@9..10
                         - IDENT@9..10 "a"
-        - WHITESPACE@10..11 " "
-        - ERROR@11..14 "Int"
-    - ERROR@14..15 ")"
-    - WHITESPACE@15..16 " "
-    - OPERATION_DEFINITION@16..21
+                - WHITESPACE@10..11 " "
+                - NAMED_TYPE@11..14
+                    - NAME@11..14
+                        - IDENT@11..14 "Int"
+            - R_PAREN@14..15 ")"
+        - WHITESPACE@15..16 " "
         - SELECTION_SET@16..21
             - L_CURLY@16..17 "{"
             - WHITESPACE@17..18 " "
@@ -26,8 +27,5 @@
             - WHITESPACE@19..20 " "
             - R_CURLY@20..21 "}"
     - WHITESPACE@21..22 "\n"
-- ERROR@11:14 "expected a Name" Int
-- ERROR@11:14 "expected R_PAREN, got Int" Int
-- ERROR@11:14 "expected a Selection Set" Int
-- ERROR@14:15 "expected a StringValue, Name or OperationDefinition" )
+- ERROR@11:14 "expected COLON, got Int" Int
 recursion limit: 500, high: 1

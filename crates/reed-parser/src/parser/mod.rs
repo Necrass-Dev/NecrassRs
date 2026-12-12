@@ -696,7 +696,11 @@ mod tests {
         let mut errors = cst.errors();
         assert_eq!(
             errors.next(),
-            Some(&Error::with_loc("expected a Name", ")".to_string(), 70))
+            Some(&Error::with_loc(
+                "expected COLON, got )",
+                ")".to_string(),
+                70
+            ))
         );
         // index 113 is immediately after the comment, before the newline
         assert_eq!(

@@ -51,21 +51,20 @@ pub(crate) fn variable_definition(p: &mut Parser) {
         return;
     }
 
-    if let Some(T![:]) = p.peek() {
-        p.bump(S![:]);
-        if let Some(TokenKind::Name | TokenKind::LBracket) = p.peek() {
-            ty::ty(p);
-            if let Some(T![=]) = p.peek() {
-                value::default_value(p);
-            }
-            if let Some(T![@]) = p.peek() {
-                directive::directives(p, Constness::Const)
-            }
-        } else {
-            p.err("expected a Type");
+    let has_colon = p.peek() == Some(T![:]);
+    p.expect(T![:], S![:]);
+    if let Some(TokenKind::Name | TokenKind::LBracket) = p.peek() {
+        // Parse the type even when the colon is missing, so a single missing
+        // colon does not end the enclosing definition.
+        ty::ty(p);
+        if let Some(T![=]) = p.peek() {
+            value::default_value(p);
         }
-    } else {
-        p.err("expected a Name");
+        if let Some(T![@]) = p.peek() {
+            directive::directives(p, Constness::Const)
+        }
+    } else if has_colon {
+        p.err("expected a Type");
     }
 }
 

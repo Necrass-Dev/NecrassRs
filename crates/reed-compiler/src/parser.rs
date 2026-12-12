@@ -199,10 +199,11 @@ impl Parser {
             // Silently skip parse errors at index beyond 4 GiB.
             // Rowan in reed-parser might complain about files that large
             // before we get here anyway.
-            let Ok(index) = parser_error.index().try_into() else {
+            let range = parser_error.range();
+            let Ok(index) = range.start.try_into() else {
                 continue;
             };
-            let Ok(len) = parser_error.data().len().try_into() else {
+            let Ok(len) = range.len().try_into() else {
                 continue;
             };
             let location = Some(SourceSpan {

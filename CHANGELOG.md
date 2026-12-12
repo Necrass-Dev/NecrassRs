@@ -1,6 +1,48 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+To be released.
+
+### necrassrs
+
+ -  Fixed a variable definition without a colon, such as `$a Int`, reporting
+    `expected a Name` along with follow-on syntax errors. The request now
+    fails with a single `expected COLON, got Int` error. [[#132]]
+ -  Fixed syntax errors for a line terminator or an invalid escape sequence
+    in a string value locating the start of the string instead of the
+    offending characters. [[#132]]
+
+[#132]: https://github.com/Necrass-Dev/NecrassRs/issues/132
+
+### reed-compiler
+
+ -  Fixed `OperationMap::get` and `OperationMap::get_mut` reporting an
+    ambiguous request when the document contains no operation and no
+    operation name is given. They now return `Must provide an operation.`,
+    the message graphql-js uses. [[#132]]
+ -  Fixed syntax error diagnostics for a line terminator or an invalid escape
+    sequence in a string value covering the whole string. The diagnostic now
+    covers only the offending characters. [[#132]]
+
+### reed-parser
+
+ -  Fixed a variable definition or an input value definition without a colon,
+    such as `$a Int` or `a Int`, reporting `expected a Name` and ending the
+    enclosing definition early. It now reports a single
+    `expected COLON, got Int` error and parses the type, default value, and
+    directives that follow. [[#132]]
+ -  Fixed lexer errors inside a string value reporting the start of the
+    string instead of the offending characters. `unexpected line terminator`
+    now points at the line terminator, and `unexpected escaped character` and
+    `invalid unicode escape sequence` point at the escape sequence. When a
+    string has several such problems, the first one is reported. `Error::data`
+    still holds the whole string token, and the new `Error::range` method
+    returns the reported byte range. [[#132]]
+
+
 Version 0.4.13
 --------------
 

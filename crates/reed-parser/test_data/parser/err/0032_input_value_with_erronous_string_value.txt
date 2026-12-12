@@ -36,6 +36,6 @@
                         - IDENT@73..76 "Url"
             - WHITESPACE@76..77 "\n"
             - R_CURLY@77..78 "}"
-- ERROR@50:70 "unexpected escaped character" "\a reference image"
+- ERROR@51:53 "unexpected escaped character" "\a reference image"
 - ERROR@70:71 "expected a Type" )
 recursion limit: 500, high: 0

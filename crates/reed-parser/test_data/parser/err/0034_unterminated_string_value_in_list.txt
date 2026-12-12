@@ -36,7 +36,7 @@
                                 - NAME@138..140
                                     - IDENT@138..140 "id"
     - ERROR@140..237 "\") {\n  id: ID!,\n  type: String,\n  modelCode: String,\n  brandName: String,\n  launchDate: String\n}\n"
-- ERROR@96:138 "unexpected line terminator" "@external])
+- ERROR@108:109 "unexpected line terminator" "@external])
 
 
 type Vehicle @key(fields: "
