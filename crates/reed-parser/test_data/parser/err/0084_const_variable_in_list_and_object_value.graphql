@@ -1,0 +1,16 @@
+query Q(
+    $a: [Int] = [1, $b]
+    $c: In = {x: {y: [$d]}}
+    $e: In = {x: $f}
+    $g: Int @dir(arg: [$h])
+) {
+    f
+}
+
+type T @dir(arg: {x: $i}) {
+    f(arg: [Int] = [$j]): Int
+}
+
+input In {
+    x: [Int] = [$k]
+}

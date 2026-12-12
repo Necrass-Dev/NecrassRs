@@ -29,12 +29,10 @@ pub(crate) fn value(p: &mut Parser, constness: Constness, pop_on_error: bool) {
     match p.peek() {
         Some(T![$]) => {
             if let Constness::Const = constness {
-                let error_message = "unexpected variable value in a Const context";
-                if pop_on_error {
-                    p.err_and_pop(error_message);
-                } else {
-                    p.err(error_message);
-                }
+                // Report without popping: `variable` below consumes the `$`, so the
+                // parser still advances, and popping it here would leave the name
+                // to be bumped as the `$` token of a malformed VARIABLE node.
+                p.err("unexpected variable value in a Const context");
             }
             // Consume the variable name even if const, for better error recovery
             variable::variable(p);
