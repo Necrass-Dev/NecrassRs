@@ -1,0 +1,260 @@
+- DOCUMENT@0..217
+    - OPERATION_DEFINITION@0..121
+        - OPERATION_TYPE@0..5
+            - query_KW@0..5 "query"
+        - WHITESPACE@5..6 " "
+        - NAME@6..7
+            - IDENT@6..7 "Q"
+        - VARIABLE_DEFINITIONS@7..111
+            - L_PAREN@7..8 "("
+            - WHITESPACE@8..13 "\n    "
+            - VARIABLE_DEFINITION@13..32
+                - VARIABLE@13..15
+                    - DOLLAR@13..14 "$"
+                    - NAME@14..15
+                        - IDENT@14..15 "a"
+                - COLON@15..16 ":"
+                - WHITESPACE@16..17 " "
+                - LIST_TYPE@17..22
+                    - L_BRACK@17..18 "["
+                    - NAMED_TYPE@18..21
+                        - NAME@18..21
+                            - IDENT@18..21 "Int"
+                    - R_BRACK@21..22 "]"
+                - WHITESPACE@22..23 " "
+                - DEFAULT_VALUE@23..32
+                    - EQ@23..24 "="
+                    - WHITESPACE@24..25 " "
+                    - LIST_VALUE@25..32
+                        - L_BRACK@25..26 "["
+                        - INT_VALUE@26..27
+                            - INT@26..27 "1"
+                        - COMMA@27..28 ","
+                        - WHITESPACE@28..29 " "
+                        - VARIABLE@29..31
+                            - DOLLAR@29..30 "$"
+                            - NAME@30..31
+                                - IDENT@30..31 "b"
+                        - R_BRACK@31..32 "]"
+            - WHITESPACE@32..37 "\n    "
+            - VARIABLE_DEFINITION@37..60
+                - VARIABLE@37..39
+                    - DOLLAR@37..38 "$"
+                    - NAME@38..39
+                        - IDENT@38..39 "c"
+                - COLON@39..40 ":"
+                - WHITESPACE@40..41 " "
+                - NAMED_TYPE@41..43
+                    - NAME@41..43
+                        - IDENT@41..43 "In"
+                - WHITESPACE@43..44 " "
+                - DEFAULT_VALUE@44..60
+                    - EQ@44..45 "="
+                    - WHITESPACE@45..46 " "
+                    - OBJECT_VALUE@46..60
+                        - L_CURLY@46..47 "{"
+                        - OBJECT_FIELD@47..59
+                            - NAME@47..48
+                                - IDENT@47..48 "x"
+                            - COLON@48..49 ":"
+                            - WHITESPACE@49..50 " "
+                            - OBJECT_VALUE@50..59
+                                - L_CURLY@50..51 "{"
+                                - OBJECT_FIELD@51..58
+                                    - NAME@51..52
+                                        - IDENT@51..52 "y"
+                                    - COLON@52..53 ":"
+                                    - WHITESPACE@53..54 " "
+                                    - LIST_VALUE@54..58
+                                        - L_BRACK@54..55 "["
+                                        - VARIABLE@55..57
+                                            - DOLLAR@55..56 "$"
+                                            - NAME@56..57
+                                                - IDENT@56..57 "d"
+                                        - R_BRACK@57..58 "]"
+                                - R_CURLY@58..59 "}"
+                        - R_CURLY@59..60 "}"
+            - WHITESPACE@60..65 "\n    "
+            - VARIABLE_DEFINITION@65..81
+                - VARIABLE@65..67
+                    - DOLLAR@65..66 "$"
+                    - NAME@66..67
+                        - IDENT@66..67 "e"
+                - COLON@67..68 ":"
+                - WHITESPACE@68..69 " "
+                - NAMED_TYPE@69..71
+                    - NAME@69..71
+                        - IDENT@69..71 "In"
+                - WHITESPACE@71..72 " "
+                - DEFAULT_VALUE@72..81
+                    - EQ@72..73 "="
+                    - WHITESPACE@73..74 " "
+                    - OBJECT_VALUE@74..81
+                        - L_CURLY@74..75 "{"
+                        - OBJECT_FIELD@75..80
+                            - NAME@75..76
+                                - IDENT@75..76 "x"
+                            - COLON@76..77 ":"
+                            - WHITESPACE@77..78 " "
+                            - VARIABLE@78..80
+                                - DOLLAR@78..79 "$"
+                                - NAME@79..80
+                                    - IDENT@79..80 "f"
+                        - R_CURLY@80..81 "}"
+            - WHITESPACE@81..86 "\n    "
+            - VARIABLE_DEFINITION@86..109
+                - VARIABLE@86..88
+                    - DOLLAR@86..87 "$"
+                    - NAME@87..88
+                        - IDENT@87..88 "g"
+                - COLON@88..89 ":"
+                - WHITESPACE@89..90 " "
+                - NAMED_TYPE@90..93
+                    - NAME@90..93
+                        - IDENT@90..93 "Int"
+                - WHITESPACE@93..94 " "
+                - DIRECTIVES@94..109
+                    - DIRECTIVE@94..109
+                        - AT@94..95 "@"
+                        - NAME@95..98
+                            - IDENT@95..98 "dir"
+                        - ARGUMENTS@98..109
+                            - L_PAREN@98..99 "("
+                            - ARGUMENT@99..108
+                                - NAME@99..102
+                                    - IDENT@99..102 "arg"
+                                - COLON@102..103 ":"
+                                - WHITESPACE@103..104 " "
+                                - LIST_VALUE@104..108
+                                    - L_BRACK@104..105 "["
+                                    - VARIABLE@105..107
+                                        - DOLLAR@105..106 "$"
+                                        - NAME@106..107
+                                            - IDENT@106..107 "h"
+                                    - R_BRACK@107..108 "]"
+                            - R_PAREN@108..109 ")"
+            - WHITESPACE@109..110 "\n"
+            - R_PAREN@110..111 ")"
+        - WHITESPACE@111..112 " "
+        - SELECTION_SET@112..121
+            - L_CURLY@112..113 "{"
+            - WHITESPACE@113..118 "\n    "
+            - FIELD@118..119
+                - NAME@118..119
+                    - IDENT@118..119 "f"
+            - WHITESPACE@119..120 "\n"
+            - R_CURLY@120..121 "}"
+    - WHITESPACE@121..123 "\n\n"
+    - OBJECT_TYPE_DEFINITION@123..182
+        - type_KW@123..127 "type"
+        - WHITESPACE@127..128 " "
+        - NAME@128..129
+            - IDENT@128..129 "T"
+        - WHITESPACE@129..130 " "
+        - DIRECTIVES@130..148
+            - DIRECTIVE@130..148
+                - AT@130..131 "@"
+                - NAME@131..134
+                    - IDENT@131..134 "dir"
+                - ARGUMENTS@134..148
+                    - L_PAREN@134..135 "("
+                    - ARGUMENT@135..147
+                        - NAME@135..138
+                            - IDENT@135..138 "arg"
+                        - COLON@138..139 ":"
+                        - WHITESPACE@139..140 " "
+                        - OBJECT_VALUE@140..147
+                            - L_CURLY@140..141 "{"
+                            - OBJECT_FIELD@141..146
+                                - NAME@141..142
+                                    - IDENT@141..142 "x"
+                                - COLON@142..143 ":"
+                                - WHITESPACE@143..144 " "
+                                - VARIABLE@144..146
+                                    - DOLLAR@144..145 "$"
+                                    - NAME@145..146
+                                        - IDENT@145..146 "i"
+                            - R_CURLY@146..147 "}"
+                    - R_PAREN@147..148 ")"
+        - WHITESPACE@148..149 " "
+        - FIELDS_DEFINITION@149..182
+            - L_CURLY@149..150 "{"
+            - WHITESPACE@150..155 "\n    "
+            - FIELD_DEFINITION@155..180
+                - NAME@155..156
+                    - IDENT@155..156 "f"
+                - ARGUMENTS_DEFINITION@156..175
+                    - L_PAREN@156..157 "("
+                    - INPUT_VALUE_DEFINITION@157..174
+                        - NAME@157..160
+                            - IDENT@157..160 "arg"
+                        - COLON@160..161 ":"
+                        - WHITESPACE@161..162 " "
+                        - LIST_TYPE@162..167
+                            - L_BRACK@162..163 "["
+                            - NAMED_TYPE@163..166
+                                - NAME@163..166
+                                    - IDENT@163..166 "Int"
+                            - R_BRACK@166..167 "]"
+                        - WHITESPACE@167..168 " "
+                        - DEFAULT_VALUE@168..174
+                            - EQ@168..169 "="
+                            - WHITESPACE@169..170 " "
+                            - LIST_VALUE@170..174
+                                - L_BRACK@170..171 "["
+                                - VARIABLE@171..173
+                                    - DOLLAR@171..172 "$"
+                                    - NAME@172..173
+                                        - IDENT@172..173 "j"
+                                - R_BRACK@173..174 "]"
+                    - R_PAREN@174..175 ")"
+                - COLON@175..176 ":"
+                - WHITESPACE@176..177 " "
+                - NAMED_TYPE@177..180
+                    - NAME@177..180
+                        - IDENT@177..180 "Int"
+            - WHITESPACE@180..181 "\n"
+            - R_CURLY@181..182 "}"
+    - WHITESPACE@182..184 "\n\n"
+    - INPUT_OBJECT_TYPE_DEFINITION@184..216
+        - input_KW@184..189 "input"
+        - WHITESPACE@189..190 " "
+        - NAME@190..192
+            - IDENT@190..192 "In"
+        - WHITESPACE@192..193 " "
+        - INPUT_FIELDS_DEFINITION@193..216
+            - L_CURLY@193..194 "{"
+            - WHITESPACE@194..199 "\n    "
+            - INPUT_VALUE_DEFINITION@199..214
+                - NAME@199..200
+                    - IDENT@199..200 "x"
+                - COLON@200..201 ":"
+                - WHITESPACE@201..202 " "
+                - LIST_TYPE@202..207
+                    - L_BRACK@202..203 "["
+                    - NAMED_TYPE@203..206
+                        - NAME@203..206
+                            - IDENT@203..206 "Int"
+                    - R_BRACK@206..207 "]"
+                - WHITESPACE@207..208 " "
+                - DEFAULT_VALUE@208..214
+                    - EQ@208..209 "="
+                    - WHITESPACE@209..210 " "
+                    - LIST_VALUE@210..214
+                        - L_BRACK@210..211 "["
+                        - VARIABLE@211..213
+                            - DOLLAR@211..212 "$"
+                            - NAME@212..213
+                                - IDENT@212..213 "k"
+                        - R_BRACK@213..214 "]"
+            - WHITESPACE@214..215 "\n"
+            - R_CURLY@215..216 "}"
+    - WHITESPACE@216..217 "\n"
+- ERROR@29:30 "unexpected variable value in a Const context" $
+- ERROR@55:56 "unexpected variable value in a Const context" $
+- ERROR@78:79 "unexpected variable value in a Const context" $
+- ERROR@105:106 "unexpected variable value in a Const context" $
+- ERROR@144:145 "unexpected variable value in a Const context" $
+- ERROR@171:172 "unexpected variable value in a Const context" $
+- ERROR@211:212 "unexpected variable value in a Const context" $
+recursion limit: 500, high: 3

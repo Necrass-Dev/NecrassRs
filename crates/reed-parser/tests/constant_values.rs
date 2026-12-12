@@ -3,12 +3,12 @@
 
 use reed_parser::Parser;
 
-/// The message and byte offset of the first parse error.
-fn first_error(source: &str) -> Option<(String, usize)> {
+/// The message and byte offset of every parse error.
+fn errors(source: &str) -> Vec<(String, usize)> {
     let tree = Parser::new(source).parse();
     tree.errors()
-        .next()
         .map(|error| (error.message().to_string(), error.index()))
+        .collect()
 }
 
 #[test]
@@ -20,11 +20,11 @@ fn variables_nested_in_constant_values_are_rejected() {
         "query Q($a: Int @d(x: [$b])) { f }",
     ] {
         assert_eq!(
-            first_error(source),
-            Some((
+            errors(source),
+            vec![(
                 "unexpected variable value in a Const context".to_string(),
                 source.rfind('$').unwrap()
-            )),
+            )],
             "{source}"
         );
     }
