@@ -119,8 +119,11 @@ impl<'a> Cursor<'a> {
         self.source.get(start..=self.index).unwrap()
     }
 
-    /// Add error object to the cursor.
+    /// Add error object to the cursor. The first error in a token is kept,
+    /// so the report points at the earliest problem.
     pub(crate) fn add_err(&mut self, err: Error) {
-        self.err = Some(err)
+        if self.err.is_none() {
+            self.err = Some(err)
+        }
     }
 }

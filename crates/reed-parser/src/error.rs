@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 
 /// An `Error` type for operations performed in the lexer and the parser.
 ///
@@ -61,11 +62,14 @@ impl fmt::Display for ErrorData {
 }
 
 #[derive(PartialEq, Eq, Clone, Hash, thiserror::Error)]
-#[error("ERROR@{index}:{} {message:?} {data}", .index + .data.len())]
+#[error("ERROR@{index}:{} {message:?} {data}", self.range().end)]
 pub struct Error {
     pub(crate) message: String,
     pub(crate) data: ErrorData,
     pub(crate) index: usize,
+    /// Length of the reported range when it differs from the data, such as a
+    /// single character inside a token whose whole text is the data.
+    pub(crate) len: Option<usize>,
 }
 
 impl Error {
@@ -75,6 +79,18 @@ impl Error {
             message: message.into(),
             data: ErrorData::Text(data),
             index,
+            len: None,
+        }
+    }
+
+    /// Create an error that reports `len` bytes at `index`. The lexer fills in
+    /// the data with the text of the enclosing token.
+    pub(crate) fn at<S: Into<String>>(message: S, index: usize, len: usize) -> Self {
+        Self {
+            message: message.into(),
+            data: ErrorData::Text(String::new()),
+            index,
+            len: Some(len),
         }
     }
 
@@ -83,6 +99,7 @@ impl Error {
             message: message.into(),
             data: ErrorData::LimitExceeded,
             index,
+            len: None,
         }
     }
 
@@ -91,6 +108,7 @@ impl Error {
             message: message.into(),
             data: ErrorData::Eof,
             index,
+            len: None,
         }
     }
 
@@ -121,6 +139,21 @@ impl Error {
         self.index
     }
 
+    /// The byte range the error reports in the input.
+    ///
+    /// The range usually covers the data. It is narrower when the error
+    /// points into a larger token, such as a line terminator inside a string
+    /// value, while the data still holds the whole token text.
+    pub fn range(&self) -> Range<usize> {
+        self.index..self.index + self.len.unwrap_or_else(|| self.data.len())
+    }
+
+    /// Whether the error carries its own location, which the lexer must keep
+    /// when it fills in the token text.
+    pub(crate) fn has_own_location(&self) -> bool {
+        self.len.is_some()
+    }
+
     /// Get a reference to the error's message.
     pub fn message(&self) -> &str {
         self.message.as_ref()
@@ -129,8 +162,7 @@ impl Error {
 
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let start = self.index;
-        let end = self.index + self.data.len();
+        let Range { start, end } = self.range();
 
         write!(
             f,

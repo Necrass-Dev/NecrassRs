@@ -48,7 +48,7 @@
                                                 - NAME@106..108
                                                     - IDENT@106..108 "en"
     - ERROR@108..116 "\")\n  }\n}"
-- ERROR@68:106 "unexpected line terminator" "my store }]
+- ERROR@80:81 "unexpected line terminator" "my store }]
   }) {
     name(locale: "
 - ERROR@108:116 "unterminated string value" ")

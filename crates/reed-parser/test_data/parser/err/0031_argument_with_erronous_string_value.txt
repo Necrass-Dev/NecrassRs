@@ -17,6 +17,6 @@
                     - R_PAREN@25..26 ")"
             - WHITESPACE@26..27 "\n"
             - R_CURLY@27..28 "}"
-- ERROR@13:25 "unexpected escaped character" "\string ID"
+- ERROR@14:16 "unexpected escaped character" "\string ID"
 - ERROR@25:26 "expected a valid Value" )
 recursion limit: 500, high: 1

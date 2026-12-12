@@ -111,3 +111,23 @@ fn carriage_return_is_not_a_string_character() {
         assert_eq!(errors, ["unexpected line terminator"], "{source:?}");
     }
 }
+
+#[test]
+fn line_terminator_in_string_is_reported_at_the_terminator() {
+    for (source, index) in [
+        ("\"a\rb\"", 2),
+        ("\"a\r\nb\"", 2),
+        ("{ f(a: \"xy\rz\") }", 10),
+        ("{ f(a: \"xy\nz\") }", 10),
+    ] {
+        let (_, errors) = Lexer::new(source).lex();
+        let [error] = errors.as_slice() else {
+            panic!("{source:?}: {errors:?}");
+        };
+        assert_eq!(error.message(), "unexpected line terminator", "{source:?}");
+        assert_eq!(error.index(), index, "{source:?}");
+        assert_eq!(error.range(), index..index + 1, "{source:?}");
+        // The data keeps the whole string token so the tree stays lossless.
+        assert!(error.data().starts_with('"'), "{source:?}");
+    }
+}

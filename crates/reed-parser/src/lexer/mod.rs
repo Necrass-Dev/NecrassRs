@@ -257,10 +257,10 @@ impl<'a> Cursor<'a> {
                         return self.done(token);
                     }
                     curr if is_line_terminator(curr) => {
-                        self.add_err(Error::with_loc(
+                        self.add_err(Error::at(
                             "unexpected line terminator",
-                            "".to_string(),
-                            0,
+                            self.offset,
+                            curr.len_utf8(),
                         ));
                     }
                     '\\' => {
@@ -299,19 +299,21 @@ impl<'a> Cursor<'a> {
                                 self.bump();
                             }
                         } else {
-                            self.add_err(Error::with_loc(
+                            // Report the `\u` that starts the escape sequence.
+                            self.add_err(Error::at(
                                 "invalid unicode escape sequence",
-                                "".to_owned(),
-                                self.offset,
+                                self.offset - 1,
+                                2,
                             ));
                         }
                         state = State::StringLiteral;
                     }
                     _ => {
-                        self.add_err(Error::with_loc(
+                        // Report the backslash and the escaped character.
+                        self.add_err(Error::at(
                             "unexpected escaped character",
-                            c.to_string(),
-                            0,
+                            self.offset - 1,
+                            1 + c.len_utf8(),
                         ));
 
                         state = State::StringLiteral;
@@ -551,7 +553,9 @@ impl<'a> Cursor<'a> {
     fn done(&mut self, token: Token<'a>) -> Result<Token<'a>, Error> {
         if let Some(mut err) = self.err() {
             err.set_data(token.data.to_string());
-            err.index = token.index;
+            if !err.has_own_location() {
+                err.index = token.index;
+            }
             self.err = None;
             return Err(err);
         }
