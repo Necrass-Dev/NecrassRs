@@ -27,7 +27,20 @@ fn get_operations() {
     let doc =
         ExecutableDocument::parse_and_validate(&schema, several_named_op, "op.graphql").unwrap();
     assert!(doc.operations.get(Some("getName")).is_ok());
-    assert!(doc.operations.get(None).is_err());
+    let mut doc = doc.into_inner();
+    for message in [
+        doc.operations.get(None).unwrap_err().message().to_string(),
+        doc.operations
+            .get_mut(None)
+            .unwrap_err()
+            .message()
+            .to_string(),
+    ] {
+        assert_eq!(
+            message,
+            "Ambiguous request: multiple operations but no specified `operationName`"
+        );
+    }
 
     // Empty document is a syntax error
     let doc = ExecutableDocument::parse_and_validate(&schema, empty, "op.graphql")
@@ -52,8 +65,24 @@ fn document_with_only_fragment_definitions_is_not_executable() {
         errors.contains("fragment `F` must be used in an operation"),
         "{errors}"
     );
-    assert!(invalid.partial.operations.get(None).is_err());
-    assert!(invalid.partial.operations.get(Some("F")).is_err());
+    let mut partial = invalid.partial;
+    for message in [
+        partial
+            .operations
+            .get(None)
+            .unwrap_err()
+            .message()
+            .to_string(),
+        partial
+            .operations
+            .get_mut(None)
+            .unwrap_err()
+            .message()
+            .to_string(),
+    ] {
+        assert_eq!(message, "Must provide an operation.");
+    }
+    assert!(partial.operations.get(Some("F")).is_err());
 }
 
 #[test]

@@ -526,6 +526,7 @@ impl OperationMap {
     /// the document is expected to contain a single operation (which may or may not be named)
     /// to avoid ambiguity.
     pub fn get(&self, name_request: Option<&str>) -> Result<&Node<Operation>, RequestError> {
+        let has_operations = self.anonymous.is_some() || !self.named.is_empty();
         if let Some(name) = name_request {
             // Honor the request
             self.named
@@ -543,9 +544,7 @@ impl OperationMap {
                     .next()
                     .and_then(|op| (self.named.len() == 1).then_some(op))
             }
-            .ok_or_else(|| {
-                "Ambiguous request: multiple operations but no specified `operationName`".to_owned()
-            })
+            .ok_or_else(|| no_selection_message(has_operations))
         }
         .map_err(|message| RequestError {
             message,
@@ -556,6 +555,7 @@ impl OperationMap {
 
     /// Similar to [`get`][Self::get] but returns a mutable reference.
     pub fn get_mut(&mut self, name_request: Option<&str>) -> Result<&mut Operation, RequestError> {
+        let has_operations = self.anonymous.is_some() || !self.named.is_empty();
         if let Some(name) = name_request {
             // Honor the request
             self.named
@@ -574,9 +574,7 @@ impl OperationMap {
                     .next()
                     .and_then(|op| (len == 1).then_some(op))
             }
-            .ok_or_else(|| {
-                "Ambiguous request: multiple operations but no specified `operationName`".to_owned()
-            })
+            .ok_or_else(|| no_selection_message(has_operations))
         }
         .map(Node::make_mut)
         .map_err(|message| RequestError {
@@ -595,6 +593,18 @@ impl OperationMap {
         } else {
             self.anonymous.replace(operation)
         }
+    }
+}
+
+/// The request error message when no operation name is given and the
+/// document does not contain exactly one operation.
+///
+/// The zero-operation wording follows the reference implementation, graphql-js.
+fn no_selection_message(has_operations: bool) -> String {
+    if has_operations {
+        "Ambiguous request: multiple operations but no specified `operationName`".to_owned()
+    } else {
+        "Must provide an operation.".to_owned()
     }
 }
 
