@@ -71,6 +71,7 @@ and a parent Cargo workspace manifest is not edited.
 
 | Path                    | Contents                                                                                     |
 | ----------------------- | -------------------------------------------------------------------------------------------- |
+| `.gitignore`            | Ignores the `target/` build directory                                                        |
 | `Cargo.toml`            | Package, runtime and adapter dependencies, `necrassrs-build`, and `panic = "abort"` profiles |
 | `README.md`             | Starter instructions                                                                         |
 | `build.rs`              | Calls `necrassrs_build::build("schema")` and reports build errors                            |

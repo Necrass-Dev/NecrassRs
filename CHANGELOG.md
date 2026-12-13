@@ -1,6 +1,20 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+To be released.
+
+### necrassrs-cli
+
+ -  Added a `.gitignore` file to projects created by `necrass init` that
+    ignores the `target/` build directory, so a new project can be
+    committed to Git without extra setup. [[#151]]
+
+[#151]: https://github.com/Necrass-Dev/NecrassRs/issues/151
+
+
 Version 0.4.14
 --------------
 
