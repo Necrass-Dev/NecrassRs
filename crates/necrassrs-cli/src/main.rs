@@ -75,6 +75,10 @@ fn create_package(path: &Path, name: &str, framework: Framework) -> io::Result<(
     for (relative, contents) in [
         ("Cargo.toml", manifest.replace("{{name}}", name)),
         (
+            ".gitignore",
+            include_str!("../templates/shared/gitignore").to_owned(),
+        ),
+        (
             "README.md",
             include_str!("../templates/shared/README.md").to_owned(),
         ),
@@ -340,6 +344,12 @@ mod tests {
                 "actix_web::"
             };
             assert!(main.contains(import));
+            let gitignore = fs::read_to_string(project.join(".gitignore")).unwrap();
+            assert!(
+                gitignore.lines().any(|line| line == "/target/"),
+                "{gitignore:?}"
+            );
+            assert!(!gitignore.contains("Cargo.lock"), "{gitignore:?}");
             fs::write(project.join("src/resolvers.rs"), "user implementation").unwrap();
             let error = run(cli()).unwrap_err();
             assert!(error.contains("Could not initialize project at"), "{error}");

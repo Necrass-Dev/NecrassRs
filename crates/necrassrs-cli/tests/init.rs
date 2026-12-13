@@ -62,6 +62,7 @@ fn init_creates_project_at_explicit_path_and_name() {
             .contains("name = \"custom-api\""),
     );
     for path in [
+        ".gitignore",
         "README.md",
         "build.rs",
         "schema/schema.graphql",
@@ -72,6 +73,17 @@ fn init_creates_project_at_explicit_path_and_name() {
     ] {
         assert!(project.join(path).is_file(), "missing {path}");
     }
+    let gitignore = fs::read_to_string(project.join(".gitignore")).unwrap();
+    assert!(
+        gitignore.lines().any(|line| line == "/target/"),
+        "missing target ignore: {gitignore:?}"
+    );
+    assert!(
+        !gitignore
+            .lines()
+            .any(|line| line.trim_end_matches('/') == "Cargo.lock"),
+        "Cargo.lock must stay committable for repeatable builds: {gitignore:?}"
+    );
     let main = fs::read_to_string(project.join("src/main.rs")).unwrap();
     assert!(main.contains("graphiql_html(\"/graphql\")"));
     assert!(main.contains(".route(\"/graphiql\", get("));
