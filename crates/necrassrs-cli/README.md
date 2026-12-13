@@ -15,7 +15,7 @@ Prebuilt CLI archives for Linux, macOS, and Windows are available on
 See the [installation guide](https://necrass.rs/docs/installation/#prebuilt-binaries)
 for supported architectures and verification with GitHub's SHA-256 digests.
 
-The target directory must be new or empty. See the [installation guide](https://necrass.rs/docs/installation/) for prerequisites, framework selection, and the first request.
+The target directory must be new, empty, or contain only `.git`. See the [installation guide](https://necrass.rs/docs/installation/) for prerequisites, framework selection, and the first request.
 
 ## License
 

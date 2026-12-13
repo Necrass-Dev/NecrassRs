@@ -83,8 +83,10 @@ necrass init my-api
 This creates a project without asking questions. Use `--name <NAME>` to override
 the Cargo package name and `--framework <FRAMEWORK>` to select a backend framework.
 
-Without a path, `necrass init` uses the current directory. Targets must be new or empty;
-existing projects, nonempty directories, and symbolic-link targets are rejected.
+Without a path, `necrass init` uses the current directory. Targets must be new, empty,
+or contain only `.git`, so you can run it right after `git init` or in a freshly cloned
+empty repository. Existing projects, other nonempty directories, and symbolic-link
+targets are rejected.
 
 Use `necrass --help` and `necrass init --help` for command usage. Without a terminal,
 supply an explicit command; bare `necrass` prints help and exits with an error.

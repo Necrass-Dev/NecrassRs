@@ -21,7 +21,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a project in a new or empty directory.
+    /// Create a project in a new or empty directory; an existing `.git` is allowed.
     Init(InitArgs),
 }
 
@@ -44,14 +44,37 @@ enum Framework {
 }
 
 fn prepare_target(path: &Path) -> io::Result<()> {
+    let rejected = |detail: String| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "target is not an empty directory: {}{detail}",
+                path.display()
+            ),
+        )
+    };
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_dir() && fs::read_dir(path)?.next().is_none() => {}
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("target is not an empty directory: {}", path.display()),
-            ));
+        Ok(meta) if meta.file_type().is_dir() => {
+            // A directory may already hold Git metadata, such as a fresh `git init` or an empty
+            // clone; any other entry is rejected so that existing files are never mixed in.
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name != ".git" {
+                    return Err(rejected(format!(
+                        " (found `{}`). Only `.git` may already exist; create the project in a new directory and move the generated files into this one.",
+                        name.to_string_lossy()
+                    )));
+                }
+                if entry.file_type()?.is_symlink() {
+                    return Err(rejected(
+                        " (`.git` is a symbolic link). `.git` must be a directory or a gitlink file."
+                            .to_owned(),
+                    ));
+                }
+            }
         }
+        Ok(_) => return Err(rejected(String::new())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir_all(path)?,
         Err(error) => return Err(error),
     }

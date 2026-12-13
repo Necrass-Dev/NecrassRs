@@ -57,11 +57,17 @@ adapter each `--framework` value selects.
 
 ## Target directory
 
-| Target                                     | Result                       |
-| ------------------------------------------ | ---------------------------- |
-| Does not exist                             | Created, including parents   |
-| Empty directory                            | Used                         |
-| Nonempty directory, file, or symbolic link | Rejected; nothing is written |
+| Target                                                             | Result                       |
+| ------------------------------------------------------------------ | ---------------------------- |
+| Does not exist                                                     | Created, including parents   |
+| Empty directory                                                    | Used                         |
+| Directory whose only entry is `.git` (a directory or gitlink file) | Used; `.git` is not modified |
+| Any other nonempty directory, file, or symbolic link               | Rejected; nothing is written |
+
+A `.git` entry lets `necrass init` run after `git init` or in a freshly cloned empty
+repository. A `.git` symbolic link is rejected. When another entry is present, the
+error names it and suggests creating the project in a new directory and moving the
+generated files into the existing one.
 
 Each file is created only if it does not already exist, so initialization never
 overwrites existing files. The generated manifest declares its own `[workspace]`,
@@ -77,6 +83,7 @@ and a parent Cargo workspace manifest is not edited.
 | `build.rs`              | Calls `necrassrs_build::build("schema")` and reports build errors                            |
 | `schema/schema.graphql` | Starter SDL with `Query.hello`                                                               |
 | `src/main.rs`           | HTTP server for the selected framework                                                       |
+| `src/options.rs`        | Server-controlled `ExecutionOptions`, with each limit set to its default                     |
 | `src/generated.rs`      | Includes the generated contracts from `OUT_DIR`                                              |
 | `src/resolvers.rs`      | Resolver implementation for the starter schema                                               |
 
