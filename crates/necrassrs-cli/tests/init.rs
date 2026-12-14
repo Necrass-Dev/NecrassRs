@@ -140,6 +140,98 @@ fn actix_init_uses_a_separate_graphiql_route() {
 }
 
 #[test]
+fn init_accepts_a_target_that_contains_only_git_metadata() {
+    let directory = TestDirectory::new();
+    let repository = directory.0.join("repository");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    fs::write(repository.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let worktree = directory.0.join("worktree");
+    fs::create_dir(&worktree).unwrap();
+    fs::write(worktree.join(".git"), "gitdir: ../repository/.git\n").unwrap();
+
+    for project in [&repository, &worktree] {
+        let output = init_in(project);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for path in ["Cargo.toml", ".gitignore", "src/main.rs"] {
+            assert!(project.join(path).is_file(), "missing {path}");
+        }
+    }
+    assert_eq!(entries(&repository.join(".git")), ["HEAD"]);
+    assert_eq!(
+        fs::read_to_string(repository.join(".git/HEAD")).unwrap(),
+        "ref: refs/heads/main\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join(".git")).unwrap(),
+        "gitdir: ../repository/.git\n"
+    );
+}
+
+#[test]
+fn init_rejects_git_metadata_beside_other_entries() {
+    let directory = TestDirectory::new();
+    let project = &directory.0;
+    fs::create_dir(project.join(".git")).unwrap();
+    fs::write(project.join("README.md"), "keep this").unwrap();
+
+    let output = init_in(project);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for expected in [
+        "found `README.md`",
+        "Only `.git` may already exist",
+        "create the project in a new directory and move the generated files into this one",
+    ] {
+        assert!(stderr.contains(expected), "missing {expected:?}: {stderr}");
+    }
+    assert_eq!(entries(project), [".git", "README.md"]);
+    assert!(entries(&project.join(".git")).is_empty());
+    assert_eq!(
+        fs::read_to_string(project.join("README.md")).unwrap(),
+        "keep this"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn init_rejects_a_symbolic_link_named_git() {
+    let directory = TestDirectory::new();
+    let repository = directory.0.join("repository");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    let project = directory.0.join("project");
+    fs::create_dir(&project).unwrap();
+    std::os::unix::fs::symlink(repository.join(".git"), project.join(".git")).unwrap();
+
+    let output = init_in(&project);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("`.git` is a symbolic link"), "{stderr}");
+    assert_eq!(entries(&project), [".git"]);
+    assert!(entries(&repository.join(".git")).is_empty());
+}
+
+fn init_in(project: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_necrass"))
+        .current_dir(project)
+        .args(["init", ".", "--name", "git-project"])
+        .output()
+        .unwrap()
+}
+
+fn entries(path: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
 fn generated_consumer_builds_and_rebuilds_without_the_cli() {
     for framework in ["axum", "actix"] {
         check_generated_consumer(framework);
