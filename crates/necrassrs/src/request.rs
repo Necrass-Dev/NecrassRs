@@ -345,10 +345,7 @@ mod tests {
         let options = ExecutionOptions::default();
         let ast =
             parse_request(&request, options.token_limit, options.request_error_limit).unwrap();
-        let validation = ValidationOptions {
-            work_multiplier: 64,
-            ..ValidationOptions::default()
-        };
+        let validation = ValidationOptions::default().work_multiplier(64);
         assert!(validate_request(&schema, &request, ast, validation).is_ok());
     }
 

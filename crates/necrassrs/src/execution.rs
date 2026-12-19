@@ -500,10 +500,9 @@ where
                 schema,
                 request,
                 ast,
-                ValidationOptions {
-                    work_multiplier: options.validation_work_multiplier,
-                    diagnostic_limit: options.request_error_limit,
-                },
+                ValidationOptions::default()
+                    .work_multiplier(options.validation_work_multiplier)
+                    .diagnostic_limit(options.request_error_limit),
             )
         })
     })?;
