@@ -300,10 +300,7 @@ async fn introspection_has_an_execution_phase_but_no_individual_field_spans() {
 #[tokio::test]
 async fn disabled_introspection_is_reported_as_request_failure() {
     let capture = Capture::default();
-    let options = ExecutionOptions {
-        introspection: false,
-        ..Default::default()
-    };
+    let options = ExecutionOptions::default().introspection(false);
     let response = capture
         .run(execute_with_options(
             &schema(),

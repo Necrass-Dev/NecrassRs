@@ -213,10 +213,7 @@ GraphQLResponse(
         &request,
         &state.dispatcher,
         &context,
-        necrassrs::ExecutionOptions {
-            trace_scalars: true,
-            ..Default::default()
-        },
+        necrassrs::ExecutionOptions::default().trace_scalars(true),
     )
     .await,
 )
@@ -320,17 +317,16 @@ data-collection limits.
 ## Upgrade existing execution options
 
 Starting with NecrassRs **0.3.0**, `ExecutionOptions` includes
-`trace_scalars: bool`, defaulting to `false`. When upgrading from an earlier
-version, an exhaustive literal such as `ExecutionOptions { introspection: false }`
-must include the new field or use defaults:
+`trace_scalars: bool`, defaulting to `false`. Starting with **0.5.0**,
+`ExecutionOptions` is non-exhaustive, so a struct literal such as
+`ExecutionOptions { introspection: false }` no longer compiles, with or without
+`..Default::default()`. Start from the defaults and set the options you change:
 
 ```rust
-let options = necrassrs::ExecutionOptions {
-    introspection: false,
-    ..Default::default()
-};
+let options = necrassrs::ExecutionOptions::default().introspection(false);
 ```
 
-This source compatibility change also applies when the `tracing` Cargo feature
-is disabled. It is a minor-version change under the repository's
+Options added by later releases keep their defaults in this form. These source
+compatibility changes also apply when the `tracing` Cargo feature is disabled.
+Each is a minor-version change under the repository's
 [0.x version policy](/docs/contributing/#changelogs-and-releases).

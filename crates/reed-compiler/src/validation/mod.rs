@@ -50,7 +50,29 @@ use std::sync::OnceLock;
 /// [`diagnostic_limit`](Self::diagnostic_limit) to
 /// [`DEFAULT_DIAGNOSTIC_LIMIT`]. The effective work limit is the larger of
 /// 2,048 or the weighted physical node count multiplied by the multiplier.
+///
+/// The struct is non-exhaustive, so build it from [`Default`] and the setters:
+///
+/// ```
+/// use reed_compiler::validation::ValidationOptions;
+///
+/// let options = ValidationOptions::default()
+///     .work_multiplier(16)
+///     .diagnostic_limit(20);
+/// assert_eq!(options.work_multiplier, 16);
+/// ```
+///
+/// A struct expression does not compile outside this crate, even with
+/// `..Default::default()`:
+///
+/// ```compile_fail,E0639
+/// let options = reed_compiler::validation::ValidationOptions {
+///     work_multiplier: 16,
+///     ..Default::default()
+/// };
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ValidationOptions {
     /// Maximum expanded validation work relative to physical document work.
     ///
@@ -85,6 +107,20 @@ impl Default for ValidationOptions {
             work_multiplier: 8,
             diagnostic_limit: DEFAULT_DIAGNOSTIC_LIMIT,
         }
+    }
+}
+
+impl ValidationOptions {
+    /// Sets [`work_multiplier`](Self::work_multiplier).
+    pub fn work_multiplier(mut self, work_multiplier: usize) -> Self {
+        self.work_multiplier = work_multiplier;
+        self
+    }
+
+    /// Sets [`diagnostic_limit`](Self::diagnostic_limit).
+    pub fn diagnostic_limit(mut self, diagnostic_limit: usize) -> Self {
+        self.diagnostic_limit = diagnostic_limit;
+        self
     }
 }
 

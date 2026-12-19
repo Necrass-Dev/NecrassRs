@@ -31,10 +31,7 @@ async fn scalar_opt_in_includes_wrapped_scalars_enums_and_abstract_object_fields
             &request,
             &Query,
             &Context::default(),
-            ExecutionOptions {
-                trace_scalars: true,
-                ..Default::default()
-            },
+            ExecutionOptions::default().trace_scalars(true),
         ))
         .await;
     let response = serde_json::to_value(response).unwrap();
@@ -91,10 +88,7 @@ async fn opted_in_scalar_error_event_is_attached_once_to_its_field() {
             &Request::new("{ alias: fail }"),
             &Query,
             &Context::default(),
-            ExecutionOptions {
-                trace_scalars: true,
-                ..Default::default()
-            },
+            ExecutionOptions::default().trace_scalars(true),
         ))
         .await;
     assert_eq!(
@@ -140,10 +134,7 @@ async fn subscription_scalar_option_applies_to_root_and_nested_event_fields() {
                         &Request::new(document),
                         &dispatcher,
                         &context,
-                        ExecutionOptions {
-                            trace_scalars: true,
-                            ..Default::default()
-                        },
+                        ExecutionOptions::default().trace_scalars(true),
                     )
                     .await
                     .unwrap_or_else(|_| panic!("startup failed")),

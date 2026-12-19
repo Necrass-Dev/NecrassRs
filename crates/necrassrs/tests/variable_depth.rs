@@ -56,10 +56,7 @@ fn execute(levels: usize, variable_depth_limit: usize) -> serde_json::Value {
         &request,
         &CountLevels,
         &(),
-        ExecutionOptions {
-            variable_depth_limit,
-            ..ExecutionOptions::default()
-        },
+        ExecutionOptions::default().variable_depth_limit(variable_depth_limit),
     ));
     // Dropping a deep value recurses once per level; this test only measures execution.
     std::mem::forget(request);

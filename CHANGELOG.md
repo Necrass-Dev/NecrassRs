@@ -6,17 +6,49 @@ Unreleased
 
 To be released.
 
+### necrassrs
+
+ -  `ExecutionOptions` is now non-exhaustive and has a setter for every
+    field, so later releases can add options without breaking existing code.
+    Outside the crate, a struct expression no longer compiles, even one that
+    ends in `..Default::default()`, and destructuring needs `..`. Replace
+    `ExecutionOptions { introspection: false, ..Default::default() }` with
+    `ExecutionOptions::default().introspection(false)`. Fields stay public,
+    so reading options is unchanged. The setters are not `const fn`; build
+    options in a function or a `std::sync::LazyLock` instead of a `const`
+    item. [[#119]]
+
+[#119]: https://github.com/Necrass-Dev/NecrassRs/issues/119
+
 ### necrassrs-cli
 
  -  Added a `.gitignore` file to projects created by `necrass init` that
     ignores the `target/` build directory, so a new project can be
     committed to Git without extra setup. [[#151]]
+ -  The starter's `src/options.rs` now starts from
+    `ExecutionOptions::default()` and calls a setter for every option, so it
+    keeps compiling when later releases add options. A project created by an
+    earlier `necrass init` must rewrite its `src/options.rs` this way when
+    upgrading, turning each `field: value,` line into `.field(value)`.
+    [[#119]]
  -  `necrass init` now accepts a target directory whose only entry is `.git`,
     so a project can be created right after `git init` or in a freshly cloned
     empty repository. A `.git` symbolic link and any other existing entry are
     still rejected, and the error names the conflicting entry. [[#151]]
 
 [#151]: https://github.com/Necrass-Dev/NecrassRs/issues/151
+
+### reed-compiler
+
+ -  `validation::ValidationOptions` is now non-exhaustive and has a setter
+    for each field, so later releases can add options without breaking
+    existing code. Outside the crate, a struct expression no longer compiles,
+    even one that ends in `..Default::default()`, and destructuring needs
+    `..`. Replace
+    `ValidationOptions { work_multiplier: 16, ..Default::default() }` with
+    `ValidationOptions::default().work_multiplier(16)`. Fields stay public,
+    so reading options is unchanged. The setters are not `const fn`.
+    [[#119]]
 
 
 Version 0.4.14

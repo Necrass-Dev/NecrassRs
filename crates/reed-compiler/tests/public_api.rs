@@ -1,3 +1,4 @@
+use reed_compiler::validation::ValidationOptions;
 use reed_compiler::Schema;
 
 #[test]
@@ -45,4 +46,18 @@ fn rejects_cyclic_defaults_without_aborting() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// `ValidationOptions` is non-exhaustive, so callers outside the crate build it
+/// from the defaults and the setters. Each setter must change only its own field.
+#[test]
+fn validation_options_are_built_with_setters() {
+    let defaults = ValidationOptions::default();
+    let options = defaults.work_multiplier(3);
+    assert_eq!(options.work_multiplier, 3);
+    assert_eq!(options.diagnostic_limit, defaults.diagnostic_limit);
+
+    let options = defaults.diagnostic_limit(5);
+    assert_eq!(options.diagnostic_limit, 5);
+    assert_eq!(options.work_multiplier, defaults.work_multiplier);
 }

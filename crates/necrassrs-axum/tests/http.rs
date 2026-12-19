@@ -1022,10 +1022,7 @@ async fn get_mutations_receive_405_with_a_request_error_after_validation() {
 #[tokio::test]
 async fn get_mutations_over_the_configured_token_limit_are_syntax_errors() {
     let (_, state) = contract_app();
-    let options = ExecutionOptions {
-        token_limit: 4,
-        ..ExecutionOptions::default()
-    };
+    let options = ExecutionOptions::default().token_limit(4);
     let app = Router::new()
         .route(
             "/graphql",

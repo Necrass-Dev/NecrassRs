@@ -89,19 +89,19 @@ fn init_creates_project_at_explicit_path_and_name() {
     assert!(main.contains(".route(\"/graphiql\", get("));
     assert!(main.contains("execute_with_options"));
     let options = fs::read_to_string(project.join("src/options.rs")).unwrap();
-    assert!(options.contains("ExecutionOptions {"));
+    assert!(options.contains("ExecutionOptions::default()"));
     for option in [
-        "introspection:",
-        "trace_scalars:",
-        "validation_work_multiplier:",
-        "token_limit:",
-        "request_error_limit:",
-        "introspection_list_depth_limit:",
-        "introspection_node_limit:",
-        "argument_work_limit:",
-        "field_limit:",
-        "list_item_limit:",
-        "variable_depth_limit:",
+        ".introspection(",
+        ".trace_scalars(",
+        ".validation_work_multiplier(",
+        ".token_limit(",
+        ".request_error_limit(",
+        ".introspection_list_depth_limit(",
+        ".introspection_node_limit(",
+        ".argument_work_limit(",
+        ".field_limit(",
+        ".list_item_limit(",
+        ".variable_depth_limit(",
     ] {
         assert!(options.contains(option), "missing {option}");
     }

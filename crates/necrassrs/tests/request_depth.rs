@@ -65,10 +65,7 @@ fn execute(document: String, introspection: bool) -> serde_json::Value {
         &Request::new(document),
         &NoDispatch,
         &(),
-        ExecutionOptions {
-            introspection,
-            ..ExecutionOptions::default()
-        },
+        ExecutionOptions::default().introspection(introspection),
     ));
     assert!(
         !response.is_syntax_error(),

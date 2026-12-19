@@ -73,10 +73,7 @@ subscription using `subscribe_with_options`, passing these options as the final
 argument:
 
 ```rust
-let options = necrassrs::ExecutionOptions {
-    trace_scalars: true,
-    ..Default::default()
-};
+let options = necrassrs::ExecutionOptions::default().trace_scalars(true);
 ```
 
 This setting requires the Cargo `tracing` feature to produce instrumentation.

@@ -76,10 +76,7 @@ fn main() {
             &request,
             &dispatcher,
             &(),
-            necrassrs::ExecutionOptions {
-                introspection,
-                ..Default::default()
-            },
+            necrassrs::ExecutionOptions::default().introspection(introspection),
         ));
         let serialized = serde_json::to_string(&response).unwrap();
         serde_json::from_str::<Value>(&serialized).unwrap()

@@ -202,29 +202,21 @@ fn aliased_lists_stop_at_the_list_item_limit() {
 #[test]
 fn work_at_the_limits_completes() {
     let dispatcher = TestDispatcher::new(3);
-    let options = ExecutionOptions {
+    let options = ExecutionOptions::default()
         // \`nodes\`, then \`value\` on each of the three nodes.
-        field_limit: 4,
-        list_item_limit: 3,
-        ..Default::default()
-    };
+        .field_limit(4)
+        .list_item_limit(3);
     let response = execute(&dispatcher, "{ nodes { value } }", options);
     assert_eq!(
         response,
         json!({ "data": { "nodes": [{ "value": 0 }, { "value": 0 }, { "value": 0 }] } })
     );
 
-    let over_fields = ExecutionOptions {
-        field_limit: 3,
-        ..options
-    };
+    let over_fields = options.field_limit(3);
     let response = execute(&dispatcher, "{ nodes { value } }", over_fields);
     assert_single_error(&response, FIELD_LIMIT);
 
-    let over_items = ExecutionOptions {
-        list_item_limit: 2,
-        ..options
-    };
+    let over_items = options.list_item_limit(2);
     let response = execute(&dispatcher, "{ nodes { value } }", over_items);
     assert_single_error(&response, LIST_ITEM_LIMIT);
 }
@@ -235,10 +227,7 @@ fn mutation_fields_beyond_the_limit_do_not_start() {
     let response = execute(
         &dispatcher,
         &format!("mutation {{ {} }}", aliases(3, "touch")),
-        ExecutionOptions {
-            field_limit: 2,
-            ..Default::default()
-        },
+        ExecutionOptions::default().field_limit(2),
     );
 
     assert_single_error(&response, FIELD_LIMIT);
@@ -249,11 +238,9 @@ fn mutation_fields_beyond_the_limit_do_not_start() {
 fn each_subscription_event_has_its_own_budget() {
     let schema = schema();
     let dispatcher = TestDispatcher::default();
-    let options = ExecutionOptions {
+    let options = ExecutionOptions::default()
         // \`ticks\` and \`value\` for each event.
-        field_limit: 2,
-        ..Default::default()
-    };
+        .field_limit(2);
     let request = Request::new("subscription { ticks { value } }");
     let Ok(responses) = block_on(subscribe_with_options(
         &schema,
@@ -277,10 +264,7 @@ fn each_subscription_event_has_its_own_budget() {
 fn subscription_events_beyond_the_limit_fail_alone() {
     let schema = schema();
     let dispatcher = TestDispatcher::default();
-    let options = ExecutionOptions {
-        field_limit: 2,
-        ..Default::default()
-    };
+    let options = ExecutionOptions::default().field_limit(2);
     let request = Request::new("subscription { ticks { a: value b: value } }");
     let Ok(responses) = block_on(subscribe_with_options(
         &schema,
@@ -307,11 +291,9 @@ fn schema_aliases_stop_at_the_introspection_node_limit() {
     let response = execute(
         &dispatcher,
         &format!("{{ {} }}", aliases(1_000, selection)),
-        ExecutionOptions {
+        ExecutionOptions::default()
             // Isolate the introspection limit from the document size limit.
-            token_limit: usize::MAX,
-            ..Default::default()
-        },
+            .token_limit(usize::MAX),
     );
 
     assert!(response.get("data").is_none(), "{response}");
@@ -343,9 +325,8 @@ fn full_introspection_fits_the_default_limit() {
 #[test]
 fn introspection_node_limit_is_configurable() {
     let dispatcher = TestDispatcher::default();
-    let options = |introspection_node_limit| ExecutionOptions {
-        introspection_node_limit,
-        ..Default::default()
+    let options = |introspection_node_limit| {
+        ExecutionOptions::default().introspection_node_limit(introspection_node_limit)
     };
 
     // \`__type\` and its \`name\`.
@@ -371,10 +352,7 @@ fn root_fields_after_an_exceeded_limit_do_not_start() {
     let response = execute(
         &dispatcher,
         "{ a: items b: node { value } }",
-        ExecutionOptions {
-            list_item_limit: 9,
-            ..Default::default()
-        },
+        ExecutionOptions::default().list_item_limit(9),
     );
 
     assert_single_error(&response, LIST_ITEM_LIMIT);
@@ -388,11 +366,9 @@ fn sibling_fields_after_an_exceeded_limit_do_not_start() {
     let response = execute(
         &dispatcher,
         "{ node { left { value } right { value } } }",
-        ExecutionOptions {
+        ExecutionOptions::default()
             // `node`, `left`, and `right`; `left.value` exceeds the limit.
-            field_limit: 3,
-            ..Default::default()
-        },
+            .field_limit(3),
     );
 
     assert_single_error(&response, FIELD_LIMIT);
@@ -412,10 +388,7 @@ fn exceeded_limits_do_not_wait_for_pending_resolvers() {
         &request,
         &dispatcher,
         &(),
-        ExecutionOptions {
-            list_item_limit: 9,
-            ..Default::default()
-        },
+        ExecutionOptions::default().list_item_limit(9),
     )
     .now_or_never()
     .expect("the error response must not wait for the stalled resolver");
