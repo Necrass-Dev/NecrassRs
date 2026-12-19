@@ -116,6 +116,9 @@ setup. Return `ResolverError` for every failure that should reach the client.
 | `token_limit`                    | `15000`  | Rejects request documents with more lexical tokens as syntax errors; see [GraphQL over HTTP](/docs/graphql-over-http/#limitations-and-deployment-boundaries)                                                                                                                                                 |
 | `request_error_limit`            | `100`    | Returns at most this many errors, the last noting that more were omitted, for documents that fail parsing or validation; see [GraphQL over HTTP](/docs/graphql-over-http/#limitations-and-deployment-boundaries)                                                                                             |
 
-Construct options with `..Default::default()` so that new fields keep their
-defaults, or list every field, as the `necrass init` starter's `src/options.rs`
-does, to review each new limit when upgrading. See [GraphiQL](/docs/graphiql/) for introspection policy.
+Construct options from `ExecutionOptions::default()` and its setters, such as
+`ExecutionOptions::default().token_limit(10_000)`. The struct is non-exhaustive,
+so options added by later releases keep their defaults without source changes.
+The `necrass init` starter's `src/options.rs` calls every setter with its
+default value so that each limit can be reviewed in one place. See
+[GraphiQL](/docs/graphiql/) for introspection policy.

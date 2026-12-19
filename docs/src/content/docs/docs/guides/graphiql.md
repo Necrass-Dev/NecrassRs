@@ -14,10 +14,7 @@ let response = execute_with_options(
     &request,
     &state.dispatcher,
     &context,
-    ExecutionOptions {
-        introspection: false,
-        ..Default::default()
-    },
+    ExecutionOptions::default().introspection(false),
 ).await;
 ```
 
