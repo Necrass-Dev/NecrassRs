@@ -112,10 +112,7 @@ fn execute(sdl: &str, request: Request, options: ExecutionOptions) -> (usize, Va
 }
 
 fn work_limit(argument_work_limit: usize) -> ExecutionOptions {
-    ExecutionOptions {
-        argument_work_limit,
-        ..Default::default()
-    }
+    ExecutionOptions::default().argument_work_limit(argument_work_limit)
 }
 
 fn variables(value: Value) -> JsonMap {

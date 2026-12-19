@@ -43,10 +43,7 @@ fn wide_schema(width: usize) -> Valid<Schema> {
 }
 
 fn timed(schema: &Valid<Schema>, request: Request, width: usize) -> std::time::Duration {
-    let options = ExecutionOptions {
-        token_limit: usize::MAX,
-        ..ExecutionOptions::default()
-    };
+    let options = ExecutionOptions::default().token_limit(usize::MAX);
     let start = std::time::Instant::now();
     let response = block_on(execute_with_options(
         schema,

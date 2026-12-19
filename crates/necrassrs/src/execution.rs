@@ -125,7 +125,30 @@ pub trait Dispatcher<C> {
 /// selection, directive, argument, and nested-value nodes physically present in
 /// the document; the minimum allowed work is 2,048. Request input cannot change
 /// these settings.
+///
+/// The struct is non-exhaustive, so build it from [`Default`] and the setters,
+/// which keeps the code compiling when later releases add options:
+///
+/// ```
+/// use necrassrs::ExecutionOptions;
+///
+/// let options = ExecutionOptions::default()
+///     .introspection(false)
+///     .token_limit(10_000);
+/// assert!(!options.introspection);
+/// ```
+///
+/// A struct expression does not compile outside this crate, even with
+/// `..Default::default()`:
+///
+/// ```compile_fail,E0639
+/// let options = necrassrs::ExecutionOptions {
+///     introspection: false,
+///     ..Default::default()
+/// };
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ExecutionOptions {
     /// Whether `__schema` and `__type` may be queried. Enabled by default.
     pub introspection: bool,
@@ -258,6 +281,74 @@ impl Default for ExecutionOptions {
             introspection_node_limit: reed_compiler::resolvers::DEFAULT_RESPONSE_NODE_LIMIT,
             variable_depth_limit: reed_compiler::request::DEFAULT_VARIABLE_DEPTH_LIMIT,
         }
+    }
+}
+
+impl ExecutionOptions {
+    /// Sets [`introspection`](Self::introspection).
+    pub fn introspection(mut self, introspection: bool) -> Self {
+        self.introspection = introspection;
+        self
+    }
+
+    /// Sets [`trace_scalars`](Self::trace_scalars).
+    pub fn trace_scalars(mut self, trace_scalars: bool) -> Self {
+        self.trace_scalars = trace_scalars;
+        self
+    }
+
+    /// Sets [`validation_work_multiplier`](Self::validation_work_multiplier).
+    pub fn validation_work_multiplier(mut self, validation_work_multiplier: usize) -> Self {
+        self.validation_work_multiplier = validation_work_multiplier;
+        self
+    }
+
+    /// Sets [`token_limit`](Self::token_limit).
+    pub fn token_limit(mut self, token_limit: usize) -> Self {
+        self.token_limit = token_limit;
+        self
+    }
+
+    /// Sets [`request_error_limit`](Self::request_error_limit).
+    pub fn request_error_limit(mut self, request_error_limit: usize) -> Self {
+        self.request_error_limit = request_error_limit;
+        self
+    }
+
+    /// Sets [`introspection_list_depth_limit`](Self::introspection_list_depth_limit).
+    pub fn introspection_list_depth_limit(mut self, introspection_list_depth_limit: usize) -> Self {
+        self.introspection_list_depth_limit = introspection_list_depth_limit;
+        self
+    }
+
+    /// Sets [`argument_work_limit`](Self::argument_work_limit).
+    pub fn argument_work_limit(mut self, argument_work_limit: usize) -> Self {
+        self.argument_work_limit = argument_work_limit;
+        self
+    }
+
+    /// Sets [`field_limit`](Self::field_limit).
+    pub fn field_limit(mut self, field_limit: usize) -> Self {
+        self.field_limit = field_limit;
+        self
+    }
+
+    /// Sets [`list_item_limit`](Self::list_item_limit).
+    pub fn list_item_limit(mut self, list_item_limit: usize) -> Self {
+        self.list_item_limit = list_item_limit;
+        self
+    }
+
+    /// Sets [`introspection_node_limit`](Self::introspection_node_limit).
+    pub fn introspection_node_limit(mut self, introspection_node_limit: usize) -> Self {
+        self.introspection_node_limit = introspection_node_limit;
+        self
+    }
+
+    /// Sets [`variable_depth_limit`](Self::variable_depth_limit).
+    pub fn variable_depth_limit(mut self, variable_depth_limit: usize) -> Self {
+        self.variable_depth_limit = variable_depth_limit;
+        self
     }
 }
 
@@ -849,7 +940,7 @@ fn subscription_field_error_to_graphql_error(
 /// unimplemented resolvers must set `panic = "abort"` in their root Cargo profiles.
 /// Scheduling and cancellation follow [`execute`]. See that function for a complete
 /// example. To disable introspection, pass
-/// `ExecutionOptions { introspection: false, ..Default::default() }` as the final argument here.
+/// `ExecutionOptions::default().introspection(false)` as the final argument here.
 pub async fn execute_with_options<C, D>(
     schema: &Valid<Schema>,
     request: &Request,

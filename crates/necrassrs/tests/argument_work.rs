@@ -108,10 +108,7 @@ fn schema() -> Valid<Schema> {
 }
 
 fn options(argument_work_limit: usize) -> ExecutionOptions {
-    ExecutionOptions {
-        argument_work_limit,
-        ..Default::default()
-    }
+    ExecutionOptions::default().argument_work_limit(argument_work_limit)
 }
 
 /// A three-item list variable.

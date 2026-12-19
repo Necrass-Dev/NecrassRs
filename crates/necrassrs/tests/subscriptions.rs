@@ -704,10 +704,7 @@ fn options_operation_selection_and_nested_directives_are_preserved() {
         &request,
         &dispatcher,
         &context,
-        ExecutionOptions {
-            introspection: false,
-            ..Default::default()
-        },
+        ExecutionOptions::default().introspection(false),
     )));
     let mut responses = match result {
         Ok(stream) => stream,

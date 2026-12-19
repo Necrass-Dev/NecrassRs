@@ -1130,10 +1130,7 @@ async fn get_mutations_receive_405_with_a_request_error_after_validation() {
 
 #[actix_web::test]
 async fn get_mutations_over_the_configured_token_limit_are_syntax_errors() {
-    let state = contract_state_with(ExecutionOptions {
-        token_limit: 4,
-        ..ExecutionOptions::default()
-    });
+    let state = contract_state_with(ExecutionOptions::default().token_limit(4));
 
     let (status, allows_post, body) =
         get_query(state.clone(), "mutation { hello(name: \"Sheri\") }").await;
