@@ -402,6 +402,60 @@ fn schema_definition_and_extension_must_not_be_empty() {
     assert_valid("directive @d on SCHEMA extend schema @d");
 }
 
+/// A field that implements an interface field may be deprecated only if the interface field is deprecated.
+#[test]
+fn deprecated_implementation_fields_need_a_deprecated_interface_field() {
+    assert_errors(
+        "interface I { f: Int } type T implements I { f: Int @deprecated }",
+        &["2:53 `T.f` must not be deprecated because the interface field `I.f` is not deprecated"],
+    );
+    assert_errors(
+        "interface I { f: Int } interface J implements I { f: Int @deprecated } type T implements I & J { f: Int @deprecated }",
+        &[
+            "2:58 `J.f` must not be deprecated because the interface field `I.f` is not deprecated",
+            "2:105 `T.f` must not be deprecated because the interface field `I.f` is not deprecated",
+        ],
+    );
+    assert_valid("interface I { f: Int @deprecated } type T implements I { f: Int @deprecated }");
+    assert_valid("interface I { f: Int @deprecated } type T implements I { f: Int }");
+    assert_valid(
+        "interface I { f: Int @deprecated } interface J implements I { f: Int @deprecated } type T implements I & J { f: Int @deprecated }",
+    );
+}
+
+/// `@oneOf` must not be provided by an input object extension.
+#[test]
+fn one_of_must_not_be_provided_by_an_input_object_extension() {
+    assert_errors(
+        "input A { x: Int } extend input A @oneOf { y: Int }",
+        &["2:35 `@oneOf` must not be provided by an extension of input object `A`"],
+    );
+    assert_errors(
+        "input A { x: Int } extend input A @oneOf",
+        &["2:35 `@oneOf` must not be provided by an extension of input object `A`"],
+    );
+    assert_valid("input A @oneOf { x: Int } extend input A { y: Int }");
+}
+
+/// Built-in scalars must not provide a specification URL, and directives applied by their extensions are validated.
+#[test]
+fn built_in_scalar_extensions_are_validated() {
+    assert_errors(
+        "extend scalar Int @specifiedBy(url: \"https://example.com/int\")",
+        &["2:19 built-in scalar `Int` must not provide a specification URL"],
+    );
+    assert_errors(
+        "extend scalar Int @undefined",
+        &["2:19 cannot find directive `@undefined` in this document"],
+    );
+    assert_errors(
+        "directive @o on OBJECT extend scalar Int @o",
+        &["2:42 o directive is not supported for SCALAR location"],
+    );
+    assert_valid("directive @s on SCALAR extend scalar Int @s");
+    assert_valid("scalar S @specifiedBy(url: \"https://example.com/s\")");
+}
+
 /// A schema definition has a body, and braces on a schema extension contain at least one root operation type.
 #[test]
 fn schema_definition_needs_a_body_and_extension_braces_need_root_operation_types() {

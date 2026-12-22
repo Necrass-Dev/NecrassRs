@@ -330,6 +330,19 @@ pub(crate) enum DiagnosticData {
     OneOfFieldDefault { name: Name, field: Name },
     #[error("the required {describe} `{name}` cannot be deprecated")]
     DeprecatedRequiredInputValue { name: Name, describe: &'static str },
+    #[error(
+        "`{name}.{field}` must not be deprecated because the interface field `{interface}.{field}` is not deprecated"
+    )]
+    DeprecatedImplementationField {
+        name: Name,
+        interface: Name,
+        field: Name,
+        interface_field_location: Option<SourceSpan>,
+    },
+    #[error("`@oneOf` must not be provided by an extension of input object `{name}`")]
+    OneOfInputObjectExtension { name: Name },
+    #[error("built-in scalar `{name}` must not provide a specification URL")]
+    BuiltInScalarSpecifiedBy { name: Name },
     #[error("OneOf input `{name}` must specify exactly one non-null field")]
     InvalidOneOfSelection { name: Name },
     #[error("`{name}` fragment cannot reference itself")]
@@ -535,6 +548,33 @@ impl DiagnosticData {
             }
             DiagnosticData::DeprecatedRequiredInputValue { .. } => {
                 report.with_label_opt(main_location, "remove `@deprecated` or make this optional");
+            }
+            DiagnosticData::DeprecatedImplementationField {
+                interface,
+                field,
+                interface_field_location,
+                ..
+            } => {
+                report.with_label_opt(
+                    main_location,
+                    format_args!("remove `@deprecated` or also deprecate `{interface}.{field}`"),
+                );
+                report.with_label_opt(
+                    *interface_field_location,
+                    format_args!("`{interface}.{field}` is not deprecated"),
+                );
+            }
+            DiagnosticData::OneOfInputObjectExtension { .. } => {
+                report.with_label_opt(
+                    main_location,
+                    "move `@oneOf` to the input object definition",
+                );
+            }
+            DiagnosticData::BuiltInScalarSpecifiedBy { .. } => {
+                report.with_label_opt(
+                    main_location,
+                    "built-in scalars are specified by the GraphQL specification",
+                );
             }
             DiagnosticData::InvalidOneOfSelection { .. } => {
                 report.with_label_opt(

@@ -199,6 +199,18 @@ pub(crate) fn validate_input_object_definition(
         Default::default(),
     );
 
+    // Spec: https://spec.graphql.org/September2026/#sec-Input-Object-Extensions.Type-Validation
+    for one_of in input_object.directives.get_all("oneOf") {
+        if one_of.origin.extension_id().is_some() {
+            diagnostics.push(
+                one_of.location(),
+                DiagnosticData::OneOfInputObjectExtension {
+                    name: input_object.name.clone(),
+                },
+            );
+        }
+    }
+
     if input_object.directives.has("oneOf") {
         for field in input_object.fields.values() {
             if field.ty.is_non_null() {

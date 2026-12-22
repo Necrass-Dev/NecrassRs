@@ -120,6 +120,16 @@ pub(crate) fn validate_interface_definition(
         &interface.implements_interfaces,
     );
 
+    // Validate that a deprecated field in the implementing type implements
+    // only deprecated interface fields.
+    validate_implementation_field_deprecation(
+        diagnostics,
+        schema,
+        &interface.name,
+        &interface.fields,
+        &interface.implements_interfaces,
+    );
+
     // Validate that fields in the implementing type have matching arguments
     // per the IsValidImplementation rule.
     validate_implementation_field_arguments(
@@ -261,6 +271,44 @@ pub(crate) fn validate_implementation_field_types(
                     },
                 );
             }
+        }
+    }
+}
+
+/// Validates that a field of the implementing type is deprecated only when the interface
+/// field it implements is also deprecated.
+///
+/// Spec: https://spec.graphql.org/September2026/#sec-Objects.Type-Validation
+pub(crate) fn validate_implementation_field_deprecation(
+    diagnostics: &mut DiagnosticList,
+    schema: &crate::Schema,
+    implementor_name: &Name,
+    implementor_fields: &IndexMap<Name, Component<FieldDefinition>>,
+    implements_interfaces: &IndexSet<ComponentName>,
+) {
+    for interface_name in implements_interfaces {
+        let Some(interface) = schema.get_interface(interface_name) else {
+            continue;
+        };
+        for (field_name, interface_field) in &interface.fields {
+            let Some(impl_field) = implementor_fields.get(field_name) else {
+                continue; // Missing field is reported separately
+            };
+            let Some(deprecated) = impl_field.directives.get("deprecated") else {
+                continue;
+            };
+            if interface_field.directives.has("deprecated") {
+                continue;
+            }
+            diagnostics.push(
+                deprecated.location(),
+                DiagnosticData::DeprecatedImplementationField {
+                    name: implementor_name.clone(),
+                    interface: interface_name.name.clone(),
+                    field: field_name.clone(),
+                    interface_field_location: interface_field.location(),
+                },
+            );
         }
     }
 }
