@@ -217,6 +217,7 @@ ExecutableDocument {
                 ),
                 variables: [
                     19..33 @15 VariableDefinition {
+                        description: None,
                         name: "variable",
                         ty: 30..33 @15 Named(
                             "Int",

@@ -232,6 +232,7 @@ ExecutableDocument {
                 ),
                 variables: [
                     19..41 @19 VariableDefinition {
+                        description: None,
                         name: "atOtherHomes",
                         ty: 34..41 @19 Named(
                             "Boolean",
@@ -316,6 +317,7 @@ ExecutableDocument {
                 ),
                 variables: [
                     132..159 @19 VariableDefinition {
+                        description: None,
                         name: "complexInput",
                         ty: 147..159 @19 Named(
                             "ComplexInput",
@@ -400,6 +402,7 @@ ExecutableDocument {
                 ),
                 variables: [
                     244..265 @19 VariableDefinition {
+                        description: None,
                         name: "booleans",
                         ty: 255..265 @19 List(
                             NonNullNamed(

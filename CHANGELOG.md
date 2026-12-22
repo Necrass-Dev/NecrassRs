@@ -40,6 +40,14 @@ To be released.
 
 ### reed-compiler
 
+ -  Added a `description: Option<Node<str>>` field to
+    `ast::VariableDefinition` (re-exported as
+    `executable::VariableDefinition`), populated it during CST conversion,
+    and updated the AST printer to emit variable descriptions following the
+    block-string and control-character escaping rules.  This is a breaking
+    change for code outside the crate that constructs `VariableDefinition`
+    with a struct expression or destructures it exhaustively; add
+    `description: None` (or `..` in patterns) when upgrading.  [[#124]]
  -  `validation::ValidationOptions` is now non-exhaustive and has a setter
     for each field, so later releases can add options without breaking
     existing code. Outside the crate, a struct expression no longer compiles,
@@ -49,6 +57,14 @@ To be released.
     `ValidationOptions::default().work_multiplier(16)`. Fields stay public,
     so reading options is unchanged. The setters are not `const fn`.
     [[#119]]
+
+[#124]: https://github.com/Necrass-Dev/NecrassRs/issues/124
+
+### reed-parser
+
+ -  Added `cst::VariableDefinition::description()` to access the optional
+    `Description` child node parsed on GraphQL variable definitions.
+    [[#124]]
 
 
 Version 0.4.14

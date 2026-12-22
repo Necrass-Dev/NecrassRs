@@ -4,7 +4,6 @@
 use reed_parser::cst;
 use reed_parser::cst::CstNode;
 use reed_parser::Parser;
-use reed_parser::SyntaxKind;
 
 /// The parse error count and the description of each variable definition, in order.
 fn variable_descriptions(source: &str) -> (usize, Vec<Option<String>>) {
@@ -16,10 +15,8 @@ fn variable_descriptions(source: &str) -> (usize, Vec<Option<String>>) {
         .filter_map(cst::VariableDefinition::cast)
         .map(|definition| {
             definition
-                .syntax()
-                .children()
-                .find(|child| child.kind() == SyntaxKind::DESCRIPTION)
-                .and_then(|description| description.descendants().find_map(cst::StringValue::cast))
+                .description()
+                .and_then(|description| description.string_value())
                 .map(String::from)
         })
         .collect();
