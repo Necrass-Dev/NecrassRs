@@ -401,3 +401,22 @@ fn schema_definition_and_extension_must_not_be_empty() {
     );
     assert_valid("directive @d on SCHEMA extend schema @d");
 }
+
+/// A schema definition has a body, and braces on a schema extension contain at least one root operation type.
+#[test]
+fn schema_definition_needs_a_body_and_extension_braces_need_root_operation_types() {
+    assert_has_error(
+        "directive @d on SCHEMA\nschema @d\nextend schema { query: Query }",
+        "4:1 syntax error: expected Root Operation Type Definitions in braces",
+    );
+    assert_has_error(
+        "directive @d on SCHEMA\nschema @d",
+        "3:10 syntax error: expected Root Operation Type Definitions in braces",
+    );
+    assert_errors(
+        "directive @d on SCHEMA extend schema @d { }",
+        &["2:43 syntax error: expected Root Operation Type Definition"],
+    );
+    assert_valid("directive @d on SCHEMA extend schema @d");
+    assert_valid("directive @d on SCHEMA extend schema @d { mutation: M } type M { a: Int }");
+}
