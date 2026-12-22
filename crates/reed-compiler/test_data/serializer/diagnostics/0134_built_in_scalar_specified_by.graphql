@@ -1,0 +1,5 @@
+type Query {
+  count: Int
+}
+
+extend scalar Int @specifiedBy(url: "https://example.com/int")

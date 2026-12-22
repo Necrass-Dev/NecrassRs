@@ -1,0 +1,12 @@
+type Query {
+  node: Node
+}
+
+interface Node {
+  id: ID
+}
+
+type User implements Node {
+  id: ID @deprecated(reason: "Use `userId`.")
+  userId: ID
+}

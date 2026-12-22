@@ -27,10 +27,10 @@ fn root_operation_type_definition(p: &mut Parser) {
     }
 }
 
-/// See: https://spec.graphql.org/October2021/#SchemaDefinition
+/// See: https://spec.graphql.org/September2026/#SchemaDefinition
 ///
 /// *SchemaDefinition*:
-///     Description? **schema** Directives[Const]? **{** RootOperationTypeDefinition* **}**
+///     Description? **schema** Directives[Const]? **{** RootOperationTypeDefinition+ **}**
 pub(crate) fn schema_definition(p: &mut Parser) {
     let _g = p.start_node(SyntaxKind::SCHEMA_DEFINITION);
 
@@ -59,14 +59,16 @@ pub(crate) fn schema_definition(p: &mut Parser) {
         }
 
         p.expect(T!['}'], S!['}']);
+    } else {
+        p.err("expected Root Operation Type Definitions in braces");
     }
 }
 
-/// See: https://spec.graphql.org/October2021/#SchemaExtension
+/// See: https://spec.graphql.org/September2026/#SchemaExtension
 ///
 /// *SchemaExtension*:
-///     **extend** **schema** Directives[Const]? **{** RootOperationTypeDefinition* **}**
-///     **extend** **schema** Directives[Const]
+///     **extend** **schema** Directives[Const]? **{** RootOperationTypeDefinition+ **}**
+///     **extend** **schema** Directives[Const] [lookahead != **{**]
 pub(crate) fn schema_extension(p: &mut Parser) {
     let _g = p.start_node(SyntaxKind::SCHEMA_EXTENSION);
     p.bump(SyntaxKind::extend_KW);
@@ -82,10 +84,16 @@ pub(crate) fn schema_extension(p: &mut Parser) {
     if let Some(T!['{']) = p.peek() {
         p.bump(S!['{']);
 
+        let mut has_root_operation_types = false;
         p.peek_while_kind(TokenKind::Name, |p| {
-            meets_requirements = true;
+            has_root_operation_types = true;
             root_operation_type_definition(p);
         });
+        if has_root_operation_types {
+            meets_requirements = true;
+        } else if meets_requirements {
+            p.err("expected Root Operation Type Definition");
+        }
 
         p.expect(T!['}'], S!['}']);
     }

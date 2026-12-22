@@ -1,0 +1,8 @@
+Error: built-in scalar `Int` must not provide a specification URL
+   ╭─[ 0134_built_in_scalar_specified_by.graphql:5:19 ]
+   │
+ 5 │ extend scalar Int @specifiedBy(url: "https://example.com/int")
+   │                   ──────────────────────┬─────────────────────  
+   │                                         ╰─────────────────────── built-in scalars are specified by the GraphQL specification
+───╯
+

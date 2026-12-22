@@ -462,6 +462,9 @@ impl DiagnosticData {
                     NonNullableOneOfField { .. } => "NonNullableOneOfField",
                     OneOfFieldDefault { .. } => "OneOfFieldDefault",
                     DeprecatedRequiredInputValue { .. } => "DeprecatedRequiredInputValue",
+                    DeprecatedImplementationField { .. } => "DeprecatedImplementationField",
+                    OneOfInputObjectExtension { .. } => "OneOfInputObjectExtension",
+                    BuiltInScalarSpecifiedBy { .. } => "BuiltInScalarSpecifiedBy",
                     InvalidOneOfSelection { .. } => "InvalidOneOfSelection",
                     RecursiveFragmentDefinition { .. } => "RecursiveFragmentDefinition",
                     DeeplyNestedType { .. } => "DeeplyNestedType",
@@ -540,7 +543,10 @@ impl DiagnosticData {
                     | RecursiveInputDefault { .. }
                     | NonNullableOneOfField { .. }
                     | OneOfFieldDefault { .. }
-                    | DeprecatedRequiredInputValue { .. } => None,
+                    | DeprecatedRequiredInputValue { .. }
+                    | DeprecatedImplementationField { .. }
+                    | OneOfInputObjectExtension { .. }
+                    | BuiltInScalarSpecifiedBy { .. } => None,
                     InvalidOneOfSelection { .. } => None,
                     UniqueVariable { name, .. } => Some(format!(
                         r#"There can be only one variable named "${name}"."#

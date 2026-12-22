@@ -48,6 +48,23 @@ To be released.
     change for code outside the crate that constructs `VariableDefinition`
     with a struct expression or destructures it exhaustively; add
     `description: None` (or `..` in patterns) when upgrading.  [[#124]]
+ -  Changed schema validation to reject a field marked `@deprecated` that
+    implements an interface field that is not deprecated, as GraphQL
+    September 2026 requires.  A schema with `interface I { f: Int }` and
+    `type T implements I { f: Int @deprecated }` used to build and now fails.
+    Deprecate the interface field as well, or remove `@deprecated` from the
+    implementing field.  This is a breaking change.  [[#107]]
+ -  Changed schema validation to reject `@oneOf` applied by an input object
+    extension, such as `extend input A @oneOf { y: Int }`, which used to make
+    `A` a OneOf input object.  Move `@oneOf` to the input object definition;
+    an extension may still add fields to it.  This is a breaking change.
+    [[#107]]
+ -  Changed schema validation to reject `@specifiedBy` on a built-in scalar,
+    such as `extend scalar Int @specifiedBy(url: "…")`, which used to expose
+    the URL as `specifiedByURL`.  Remove the directive.  Directives that an
+    extension applies to a built-in scalar are now validated like those on
+    other scalars, so an undefined directive or one that does not allow the
+    `SCALAR` location is rejected.  This is a breaking change.  [[#107]]
  -  `validation::ValidationOptions` is now non-exhaustive and has a setter
     for each field, so later releases can add options without breaking
     existing code. Outside the crate, a struct expression no longer compiles,
@@ -58,6 +75,7 @@ To be released.
     so reading options is unchanged. The setters are not `const fn`.
     [[#119]]
 
+[#107]: https://github.com/Necrass-Dev/NecrassRs/issues/107
 [#124]: https://github.com/Necrass-Dev/NecrassRs/issues/124
 
 ### reed-parser
@@ -65,6 +83,13 @@ To be released.
  -  Added `cst::VariableDefinition::description()` to access the optional
     `Description` child node parsed on GraphQL variable definitions.
     [[#124]]
+ -  Changed the parser to require braces with at least one root operation
+    type on a schema definition, and at least one root operation type inside
+    braces on a schema extension, as GraphQL September 2026 requires.
+    `schema @d` and `extend schema @d { }` are now syntax errors.  Add the
+    root operation types to the schema definition, as in
+    `schema @d { query: Query }`, or drop the empty braces, as in
+    `extend schema @d`.  This is a breaking change.  [[#107]]
 
 
 Version 0.4.14

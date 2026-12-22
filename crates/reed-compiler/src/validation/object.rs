@@ -86,6 +86,16 @@ pub(crate) fn validate_object_type_definition(
         &object.implements_interfaces,
     );
 
+    // Validate that a deprecated field in the implementing type implements
+    // only deprecated interface fields.
+    super::interface::validate_implementation_field_deprecation(
+        diagnostics,
+        schema,
+        &object.name,
+        &object.fields,
+        &object.implements_interfaces,
+    );
+
     // Validate that fields in the implementing type have matching arguments
     // per the IsValidImplementation rule.
     super::interface::validate_implementation_field_arguments(
