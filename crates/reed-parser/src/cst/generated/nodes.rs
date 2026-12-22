@@ -724,6 +724,9 @@ pub struct VariableDefinition {
     pub(crate) syntax: SyntaxNode,
 }
 impl VariableDefinition {
+    pub fn description(&self) -> Option<Description> {
+        support::child(&self.syntax)
+    }
     pub fn variable(&self) -> Option<Variable> {
         support::child(&self.syntax)
     }
