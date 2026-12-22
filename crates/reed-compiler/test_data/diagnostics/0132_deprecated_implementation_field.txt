@@ -1,0 +1,14 @@
+Error: `User.id` must not be deprecated because the interface field `Node.id` is not deprecated
+    ╭─[ 0132_deprecated_implementation_field.graphql:10:10 ]
+    │
+ 10 │   id: ID @deprecated(reason: "Use `userId`.")
+    │          ──────────────────┬─────────────────  
+    │                            ╰─────────────────── remove `@deprecated` or also deprecate `Node.id`
+    │
+    ├─[ 0132_deprecated_implementation_field.graphql:10:10 ]
+    │
+  6 │   id: ID
+    │   ───┬──  
+    │      ╰──── `Node.id` is not deprecated
+────╯
+

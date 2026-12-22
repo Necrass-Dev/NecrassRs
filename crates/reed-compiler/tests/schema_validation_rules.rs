@@ -471,6 +471,10 @@ fn schema_definition_needs_a_body_and_extension_braces_need_root_operation_types
         "directive @d on SCHEMA extend schema @d { }",
         &["2:43 syntax error: expected Root Operation Type Definition"],
     );
+    assert_errors(
+        "extend schema { }",
+        &["2:18 syntax error: expected directives or Root Operation Type Definition"],
+    );
     assert_valid("directive @d on SCHEMA extend schema @d");
     assert_valid("directive @d on SCHEMA extend schema @d { mutation: M } type M { a: Int }");
 }

@@ -1,0 +1,8 @@
+Error: `@oneOf` must not be provided by an extension of input object `UserBy`
+   ╭─[ 0133_one_of_input_object_extension.graphql:9:21 ]
+   │
+ 9 │ extend input UserBy @oneOf {
+   │                     ───┬──  
+   │                        ╰──── move `@oneOf` to the input object definition
+───╯
+
