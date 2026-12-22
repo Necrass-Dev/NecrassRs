@@ -215,11 +215,16 @@ impl OperationDefinition {
                 state.write(name)?;
             }
             if !variables.is_empty() {
-                state.on_single_line(|state| {
+                let serialize_variables = |state: &mut State| {
                     comma_separated(state, "(", ")", variables, |state, var| {
                         var.serialize_impl(state)
                     })
-                })?
+                };
+                if variables.iter().any(|var| var.description.is_some()) {
+                    serialize_variables(state)?
+                } else {
+                    state.on_single_line(serialize_variables)?
+                }
             }
             directives.serialize_impl(state)?;
             state.write(" ")?;
@@ -593,11 +598,13 @@ impl Directive {
 impl VariableDefinition {
     fn serialize_impl(&self, state: &mut State) -> fmt::Result {
         let Self {
+            description,
             name,
             ty,
             default_value,
             directives,
         } = self;
+        serialize_description(state, description)?;
         state.write("$")?;
         state.write(name)?;
         state.write(": ")?;

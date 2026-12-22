@@ -550,6 +550,7 @@ impl Convert for cst::VariableDefinition {
         };
         let ty = &self.ty()?;
         Some(Self::Target {
+            description: self.description().convert(file_id)?,
             name: self.variable()?.name()?.convert(file_id)?,
             ty: with_location(file_id, ty.syntax(), ty.convert(file_id)?),
             default_value,

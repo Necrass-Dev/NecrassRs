@@ -167,6 +167,7 @@ ExecutableDocument {
                 ),
                 variables: [
                     17..32 @49 VariableDefinition {
+                        description: None,
                         name: "cond",
                         ty: 24..32 @49 NonNullNamed(
                             "Boolean",

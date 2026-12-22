@@ -183,6 +183,7 @@ ExecutableDocument {
                 ),
                 variables: [
                     229..252 @23 VariableDefinition {
+                        description: None,
                         name: "dogCommand",
                         ty: 242..252 @23 Named(
                             "DogCommand",
