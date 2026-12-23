@@ -8,6 +8,10 @@ To be released.
 
 ### necrassrs
 
+ -  Added `Stored<T>`, `FieldMarker`, `Selection`, `Clone` on `ResolverError`,
+    and child-selection dispatch methods so non-root Object leaf fields can
+    resolve from parent struct fields and composite-result resolvers can
+    inspect immediate child selections.  [[#156]]
  -  `ExecutionOptions` is now non-exhaustive and has a setter for every
     field, so later releases can add options without breaking existing code.
     Outside the crate, a struct expression no longer compiles, even one that
@@ -19,6 +23,15 @@ To be released.
     item. [[#119]]
 
 [#119]: https://github.com/Necrass-Dev/NecrassRs/issues/119
+[#156]: https://github.com/Necrass-Dev/NecrassRs/issues/156
+
+### necrassrs-build
+
+ -  Changed code generation and resolver synchronization to resolve
+    argument-free scalar and enum fields on non-root Objects from synchronized
+    parent struct fields (supporting opt-in `necrassrs::Stored<T>`), expose
+    `Args::selection()` on composite-result fields, and emit concrete
+    non-generic Interface and Union output enums.  [[#156]]
 
 ### necrassrs-cli
 

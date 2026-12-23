@@ -14,7 +14,8 @@ The completed Axum project is available in
 The source checkout supports built-in and application-owned custom scalars, enum
 results, ordinary and OneOf input objects, owned Object results, Interface and
 Union results, nullable and list forms, recursive input and Object relationships,
-and generated query, mutation, and subscription routing. Borrowed Object results
+stored parent struct fields with child selection, and generated query, mutation,
+and subscription routing. Borrowed Object results
 and subscription transports remain unsupported. These examples describe this checkout;
 published package versions may differ. NecrassRs uses Reed for GraphQL parsing,
 models, and validation.

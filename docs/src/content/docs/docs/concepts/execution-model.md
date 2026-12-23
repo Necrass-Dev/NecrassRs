@@ -19,6 +19,10 @@ This page describes the current source checkout. Use
    the operation, and coerce variables.
 2. **Execution.** Resolve the selected fields through the dispatcher, then
    complete each result according to its GraphQL type.
+   Argument-free scalar and enum fields on non-root Objects complete directly
+   from synchronized parent struct fields (plain `T` or `necrassrs::Stored<T>`),
+   while resolvers returning composite types receive the immediate child
+   selection through `args.selection()`.
 
 The schema is parsed once at startup with `Schema::parse_and_validate`, usually
 from `generated::SDL`, and reused across requests. Each request supplies its own
@@ -45,7 +49,8 @@ together with `errors` that carry the field's response path and locations.
 
 Resolvers return `ResolverError` for application failures. Its message and
 optional extensions become an execution error at that field. Argument coercion
-and result conversion failures are execution errors at the same position.
+result conversion failures, `Stored::Error`, and reading `Stored::Unselected`
+for a selected stored field are execution errors at the same position.
 Transports should use these classifications rather than inspecting error text
 or whether `data` is null; [GraphQL over HTTP](/docs/graphql-over-http/#status-and-error-contract)
 maps them to HTTP statuses.

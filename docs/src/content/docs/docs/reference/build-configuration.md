@@ -71,10 +71,10 @@ for module discovery and source ownership, and
 | Item                   | Contents                                                                  |
 | ---------------------- | ------------------------------------------------------------------------- |
 | `generated::SDL`       | The validated schema as SDL, for `Schema::parse_and_validate` at startup  |
-| `generated::types`     | Enums, input objects, abstract result types, and per-field `Args` structs |
-| `generated::fields`    | Field marker types, such as `fields::Query::hello`                        |
-| `generated::resolvers` | Root and Object resolver traits, such as `QueryResolver<Context>`         |
-| `generated::dispatch`  | `SchemaDispatcher`, which routes field calls to resolvers                 |
+| `generated::types`     | Enums, input objects, concrete abstract result enums, and resolver `Args` |
+| `generated::fields`    | `FieldMarker` (and `Field` for resolver-backed fields) marker types       |
+| `generated::resolvers` | Root resolver marker traits, such as `QueryResolver<Context>`             |
+| `generated::dispatch`  | `SchemaDispatcher`, routing resolver calls and stored struct field reads  |
 
 `SchemaDispatcher::new` takes the Query, Mutation, and Subscription root values
 in that order, omitting roots absent from the SDL. See [Types](/docs/types/) for

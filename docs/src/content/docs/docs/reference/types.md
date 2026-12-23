@@ -79,27 +79,57 @@ file, conversion trait, default handling, and synchronization rules.
 
 ## Composite results
 
-Applications provide the concrete Rust types returned for GraphQL Objects.
-Interface and Union results use generated enums whose variants hold those concrete
-types. Nullability and lists use the same `Option<T>` and `Vec<T>` wrappers as
-scalar results.
+Synchronization declares one Rust struct under `crate::resolvers` for each
+non-root GraphQL Object in SDL. Interface and Union results use concrete
+generated enums whose variants hold those structs. Nullability and lists use
+the same `Option<T>` and `Vec<T>` wrappers as scalar results.
 
-| SDL result            | Resolver output example                                      |
-| --------------------- | ------------------------------------------------------------ |
-| `Operator!`           | `Operator`                                                   |
-| `Operator`            | `Option<Operator>`                                           |
-| `[Operator!]!`        | `Vec<Operator>`                                              |
-| Interface `Person!`   | `generated::types::Person<Operator>`                         |
-| Union `SearchResult!` | `generated::types::SearchResult<Operator, Company, Faction>` |
+| SDL result            | Resolver output example          |
+| --------------------- | -------------------------------- |
+| `Operator!`           | `Operator`                       |
+| `Operator`            | `Option<Operator>`               |
+| `[Operator!]!`        | `Vec<Operator>`                  |
+| Interface `Person!`   | `generated::types::Person`       |
+| Union `SearchResult!` | `generated::types::SearchResult` |
 
-Every supported Query, Mutation, and Object field uses a
-`necrassrs::Resolver<Field, Context>` implementation with an associated `Output`
-type. The generated query-root resolver trait is an empty marker for the Rust
-root type and Context. Recursive Object relationships are supported because each
-selected field is resolved independently instead of nesting an infinitely sized
-Rust type.
+Argument-free scalar and enum fields on non-root Objects (including nullable and
+list wrappers) are **stored fields** read directly from the parent struct by the
+generated dispatcher. All root fields, fields with arguments, and fields
+returning an Object, Interface, or Union use a `necrassrs::Resolver<Field, Context>`
+(or `Subscriber`) implementation. Recursive Object relationships remain finite
+because composite fields still resolve one level at a time.
 See the [Personnel Management System](/docs/personnel-management/) for a complete
 Object, Interface, and Union example.
+
+## Stored fields and child selection
+
+Stored fields default to their plain mapped Rust type `T` (such as `String` or
+`Option<necrassrs::Id>`). Wrap a stored field in `necrassrs::Stored<T>` when its
+computation can fail independently or should be skipped when unselected:
+
+```rust
+pub enum Stored<T> {
+    Value(T),
+    Error(ResolverError),
+    Unselected,
+}
+```
+
+- `Stored::Value(v)` and a plain `T` complete identically to a resolver return value.
+- `Stored::Error(err)` reports the error and its extensions at the stored field's
+  own response path and follows normal null propagation.
+- `Stored::Unselected` records that the parent skipped an unselected field. If the
+  dispatcher reads `Unselected` for a field that was selected, it emits a field
+  error at that path without panicking.
+
+The generated `Args` of every field whose named output type is an Object,
+Interface, or Union exposes an inherent `selection()` method returning
+`&necrassrs::Selection`. Call `args.selection().contains::<generated::fields::Object::field>()`
+to check whether an immediate child field is selected on the returned value.
+For Interface or Union results, pass a field marker of a concrete Object type;
+the result matches the executor's exact field collection (fragments, type
+conditions, aliases, `@skip`, `@include`, and variables) and is shared across
+items of a list result. Nested lookahead beyond immediate children is not exposed.
 
 ## GraphQLInput
 
