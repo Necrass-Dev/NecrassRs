@@ -94,6 +94,18 @@ pub trait Dispatcher<C> {
         self.resolve(context, coordinate, arguments)
     }
 
+    /// Resolves a field while retaining literal arguments and the immediate child selection.
+    fn resolve_with_selection<'a>(
+        &'a self,
+        context: &'a C,
+        coordinate: FieldCoordinate<'a>,
+        arguments: &'a JsonMap,
+        argument_literals: &'a ScalarLiteralMap,
+        _selection: &'a crate::Selection,
+    ) -> impl Future<Output = Result<ResolvedValue<C>, ResolverError>> + Send + 'a {
+        self.resolve_with_literals(context, coordinate, arguments, argument_literals)
+    }
+
     /// Creates the source stream for a selected subscription root field.
     fn resolve_event_stream<'stream, 'call>(
         &'stream self,
@@ -112,6 +124,23 @@ pub trait Dispatcher<C> {
                 "Subscription sources are not supported.",
             ))
         }
+    }
+
+    /// Creates the source stream while retaining the immediate child selection.
+    fn resolve_event_stream_with_selection<'stream, 'call>(
+        &'stream self,
+        context: &'stream C,
+        coordinate: FieldCoordinate<'call>,
+        arguments: &'call JsonMap,
+        argument_literals: &'call ScalarLiteralMap,
+        _selection: &'call crate::Selection,
+    ) -> impl Future<Output = Result<SourceStream<'stream, ResolvedValue<C>>, ResolverError>>
+    + Send
+    + 'call
+    where
+        'stream: 'call,
+    {
+        self.resolve_event_stream(context, coordinate, arguments, argument_literals)
     }
 }
 
@@ -707,7 +736,7 @@ where
                 }
             };
             let source = match dispatcher
-                .resolve_event_stream(
+                .resolve_event_stream_with_selection(
                     context,
                     FieldCoordinate {
                         parent_type: object_type.name.as_str(),
@@ -715,6 +744,7 @@ where
                     },
                     &arguments.values,
                     &arguments.literals,
+                    &child_selection(schema, &prepared, selected_fields, definition),
                 )
                 .await
             {
@@ -1365,27 +1395,31 @@ where
                 false,
             ),
             _ => match field_arguments(schema, prepared, &path, field, definition) {
-                Ok(arguments) => match dispatcher
-                    .resolve_with_literals(
-                        context,
-                        FieldCoordinate {
-                            parent_type: object_type.name.as_str(),
-                            field: field.name.as_str(),
-                        },
-                        &arguments.values,
-                        &arguments.literals,
-                    )
-                    .await
-                {
-                    Ok(value) => (value, false),
-                    Err(error) => {
-                        telemetry::record_error(&path, "necrassrs.resolver_error");
-                        errors.push(*resolver_error_to_graphql_error(
-                            prepared, &fields, &path, error,
-                        ));
-                        (ResolvedValue::Json(JsonValue::Null), true)
+                Ok(arguments) => {
+                    let selection = child_selection(schema, prepared, &fields, definition);
+                    match dispatcher
+                        .resolve_with_selection(
+                            context,
+                            FieldCoordinate {
+                                parent_type: object_type.name.as_str(),
+                                field: field.name.as_str(),
+                            },
+                            &arguments.values,
+                            &arguments.literals,
+                            &selection,
+                        )
+                        .await
+                    {
+                        Ok(value) => (value, false),
+                        Err(error) => {
+                            telemetry::record_error(&path, "necrassrs.resolver_error");
+                            errors.push(*resolver_error_to_graphql_error(
+                                prepared, &fields, &path, error,
+                            ));
+                            (ResolvedValue::Json(JsonValue::Null), true)
+                        }
                     }
-                },
+                }
                 Err(error) => {
                     telemetry::record_error(&path, "necrassrs.argument_error");
                     errors.push(*error);
@@ -1520,6 +1554,59 @@ fn does_fragment_type_apply(
         Some(ExtendedType::Union(union)) => union.members.contains(&object_type.name),
         _ => false,
     }
+}
+
+fn child_selection(
+    schema: &Valid<Schema>,
+    prepared: &PreparedRequest,
+    fields: &[&Field],
+    definition: &FieldDefinition,
+) -> crate::Selection {
+    let named_type = definition.ty.inner_named_type();
+    let possible_objects: Vec<&ObjectType> = match schema.types.get(named_type) {
+        Some(ExtendedType::Object(object)) => vec![object],
+        Some(ExtendedType::Interface(_)) => schema
+            .types
+            .values()
+            .filter_map(|ty| match ty {
+                ExtendedType::Object(object)
+                    if object.implements_interfaces.contains(named_type) =>
+                {
+                    Some(object.as_ref())
+                }
+                _ => None,
+            })
+            .collect(),
+        Some(ExtendedType::Union(union)) => union
+            .members
+            .iter()
+            .filter_map(|member| schema.get_object(member.as_str()).map(AsRef::as_ref))
+            .collect(),
+        _ => return crate::Selection::empty(),
+    };
+
+    let mut entries = Vec::new();
+    for object_type in possible_objects {
+        let mut subfields = IndexMap::default();
+        let mut visited_fragments = HashSet::default();
+        for field in fields {
+            collect_selections(
+                schema,
+                object_type,
+                prepared,
+                &field.selection_set.selections,
+                &mut visited_fragments,
+                &mut subfields,
+            );
+        }
+        for collected in subfields.values() {
+            let field_name = collected[0].name.as_str();
+            if !field_name.starts_with("__") {
+                entries.push((object_type.name.as_str().to_owned(), field_name.to_owned()));
+            }
+        }
+    }
+    crate::Selection::from_entries(entries)
 }
 
 #[derive(Debug, Default)]
@@ -2695,8 +2782,9 @@ where
         }
     };
 
+    let selection = child_selection(schema, prepared, fields, definition);
     match object
-        .resolve_with_literals(
+        .resolve_with_selection(
             context,
             FieldCoordinate {
                 parent_type: object_type.name.as_str(),
@@ -2704,6 +2792,7 @@ where
             },
             &arguments.values,
             &arguments.literals,
+            &selection,
         )
         .await
     {

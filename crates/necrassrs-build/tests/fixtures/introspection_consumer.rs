@@ -26,15 +26,18 @@ mod resolvers {
             ))
         }
     }
+
+    pub struct User {
+        pub id: necrassrs::Id,
+    }
 }
 
 struct Query;
-struct User;
 
 impl generated::resolvers::QueryResolver<()> for Query {}
 
 impl Resolver<fields::Query::lookup, ()> for Query {
-    type Output = Vec<types::Search<User>>;
+    type Output = Vec<types::Search>;
 
     async fn resolve(
         &self,
@@ -42,18 +45,6 @@ impl Resolver<fields::Query::lookup, ()> for Query {
         _: <fields::Query::lookup as Field>::Args,
     ) -> Result<Self::Output, ResolverError> {
         panic!("introspection must not call the query resolver");
-    }
-}
-
-impl Resolver<fields::User::id, ()> for User {
-    type Output = necrassrs::Id;
-
-    async fn resolve(
-        &self,
-        _: &(),
-        _: <fields::User::id as Field>::Args,
-    ) -> Result<Self::Output, ResolverError> {
-        panic!("introspection must not call an object resolver");
     }
 }
 

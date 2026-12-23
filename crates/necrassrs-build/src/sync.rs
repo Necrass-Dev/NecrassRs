@@ -66,11 +66,9 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
         .iter()
         .map(|root| format_ident!("{}Resolver", codegen::rust_name(root.name.as_str())))
         .collect::<Vec<_>>();
-    let object_names = codegen::reachable_object_names(schema, &root_types);
-    let objects = object_names
-        .iter()
-        .map(|name| rust_ident(name))
-        .collect::<Vec<_>>();
+    let object_names = codegen::non_root_object_names(schema, &root_types);
+    let mut object_plans = Vec::new();
+    let mut stored_field_coordinates = BTreeMap::new();
     let mut field_resolvers = Vec::new();
     for root in &roots {
         field_resolvers.extend(
@@ -97,28 +95,58 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
     for object_name in &object_names {
         let object_type = schema
             .get_object(object_name)
-            .expect("reachable Object type must exist");
-        field_resolvers.extend(
-            object_type
-                .fields
-                .iter()
-                .map(|(name, field)| {
-                    field_resolver(
-                        schema,
-                        object_name,
-                        name.as_str(),
-                        field
-                            .arguments
-                            .iter()
-                            .map(|argument| codegen::rust_name(argument.name.as_str()))
-                            .collect(),
-                        &field.ty,
-                        &root_types,
-                        false,
-                    )
-                })
-                .collect::<Result<Vec<_>, BuildError>>()?,
-        );
+            .expect("non-root Object type must exist");
+        let object_ident = rust_ident(object_name);
+        let mapped_object = object_ident.unraw().to_string();
+        let mut stored_fields = Vec::new();
+        let mut resolver_fields = BTreeMap::new();
+        for (name, field) in &object_type.fields {
+            let graphql_field = name.as_str();
+            let mapped_field = codegen::rust_name(graphql_field);
+            if codegen::is_stored_field(schema, object_name, field, &root_types) {
+                let ty_tokens = codegen::resolver_return_type(
+                    schema,
+                    object_name,
+                    graphql_field,
+                    &field.ty,
+                    &quote! { crate::generated::types },
+                )
+                .map_err(BuildError::Codegen)?;
+                let ty = syn::parse2(ty_tokens).expect("generated stored field type must parse");
+                stored_field_coordinates.insert(
+                    (mapped_object.clone(), mapped_field.clone()),
+                    (object_name.clone(), mapped_field.clone()),
+                );
+                stored_fields.push(StoredFieldSpec {
+                    graphql_name: graphql_field.to_owned(),
+                    mapped_name: mapped_field,
+                    ident: rust_ident(graphql_field),
+                    ty,
+                });
+            } else {
+                resolver_fields.insert(mapped_field, graphql_field.to_owned());
+                field_resolvers.push(field_resolver(
+                    schema,
+                    object_name,
+                    graphql_field,
+                    field
+                        .arguments
+                        .iter()
+                        .map(|argument| codegen::rust_name(argument.name.as_str()))
+                        .collect(),
+                    &field.ty,
+                    &root_types,
+                    false,
+                )?);
+            }
+        }
+        object_plans.push(ObjectStructPlan {
+            graphql_name: object_name.clone(),
+            mapped_name: mapped_object,
+            ident: object_ident,
+            stored_fields,
+            resolver_fields,
+        });
     }
 
     let mut writes = Vec::new();
@@ -134,8 +162,9 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
         None => {
             let mut scope = RenderScope::default();
             scope.names.extend(
-                objects
+                object_plans
                     .iter()
+                    .map(|plan| &plan.ident)
                     .chain(&root_objects)
                     .chain(scalar_plan.scalars.iter().map(|(_, scalar)| scalar))
                     .map(|name| name.unraw().to_string()),
@@ -148,13 +177,9 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
                 .map(|object| format!("#[allow(non_camel_case_types)]\npub struct {object};"))
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            let object_declarations = objects
+            let object_declarations = object_plans
                 .iter()
-                .map(|object| {
-                    format!(
-                        "#[allow(non_camel_case_types)]\n#[derive(Clone, Copy)]\npub struct {object};"
-                    )
-                })
+                .map(|plan| render_object_struct(plan, &scope))
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let root_implementations = root_objects
@@ -188,20 +213,60 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
                 }
         }
         Some(source) => {
-            let external = reconcile_external_modules(root, path, source, &field_resolvers)?;
+            let mut stale_errors = Vec::new();
+            let mut existing_resolvers = BTreeSet::new();
+            let external = reconcile_external_modules(
+                root,
+                path,
+                source,
+                &field_resolvers,
+                &stored_field_coordinates,
+                &mut stale_errors,
+                &mut existing_resolvers,
+            )?;
             watched_paths.extend(external.paths);
             writes.extend(external.writes);
-            update_existing(
+            let entry_ast = syn::parse_file(source).map_err(source_error)?;
+            collect_existing_resolvers_in_items(&entry_ast.items, &mut existing_resolvers);
+            let reexported_structs =
+                resolve_reexported_structs(root, path, &entry_ast, &object_plans)?;
+            let updated_entry = update_existing(
                 path,
                 source,
                 &root_objects,
                 &root_resolvers,
-                &objects,
+                &object_plans,
+                &reexported_structs,
                 &field_resolvers,
+                &stored_field_coordinates,
+                &existing_resolvers,
                 &external.fields,
                 &scalar_plan.names,
+                &mut stale_errors,
             )
-            .map_err(source_error)?
+            .map_err(source_error)?;
+            if !stale_errors.is_empty() {
+                let message = stale_errors
+                    .iter()
+                    .map(|(_, msg)| msg.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let (err_path, span) = stale_errors[0].0.clone();
+                return Err(BuildError::ResolverSource {
+                    path: err_path,
+                    source: syn::Error::new(span, message),
+                });
+            }
+            reconcile_external_reexported_structs(
+                root,
+                path,
+                &object_plans,
+                &reexported_structs,
+                &existing_resolvers,
+                &mut writes,
+                &mut watched_paths,
+            )?;
+            updated_entry
         }
     };
     let (removed_scalars, scalar_file_removed) =
@@ -1013,6 +1078,9 @@ fn reconcile_external_modules(
     entry_path: &Path,
     entry_source: &str,
     field_resolvers: &[FieldResolver],
+    stored_fields: &BTreeMap<(String, String), (String, String)>,
+    stale_errors: &mut Vec<((PathBuf, proc_macro2::Span), String)>,
+    existing_resolvers: &mut BTreeSet<(String, String)>,
 ) -> Result<ExternalReconciliation, BuildError> {
     let entry = syn::parse_file(entry_source).map_err(|source| BuildError::ResolverSource {
         path: entry_path.to_owned(),
@@ -1031,6 +1099,9 @@ fn reconcile_external_modules(
         entry_path,
         &entry,
         &desired,
+        stored_fields,
+        stale_errors,
+        existing_resolvers,
         &mut fields,
         &mut paths,
         &mut writes,
@@ -1043,11 +1114,15 @@ fn reconcile_external_modules(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconcile_external_children(
     root: &Path,
     parent_path: &Path,
     parent: &syn::File,
     desired: &BTreeMap<(String, String), &FieldResolver>,
+    stored_fields: &BTreeMap<(String, String), (String, String)>,
+    stale_errors: &mut Vec<((PathBuf, proc_macro2::Span), String)>,
+    existing_resolvers: &mut BTreeSet<(String, String)>,
     fields: &mut BTreeMap<(String, String), PathBuf>,
     paths: &mut BTreeSet<PathBuf>,
     writes: &mut Vec<PlannedWrite>,
@@ -1063,6 +1138,9 @@ fn reconcile_external_children(
         &parent.items,
         &module_directory,
         desired,
+        stored_fields,
+        stale_errors,
+        existing_resolvers,
         fields,
         paths,
         writes,
@@ -1076,6 +1154,9 @@ fn reconcile_external_children_in(
     items: &[Item],
     module_directory: &Path,
     desired: &BTreeMap<(String, String), &FieldResolver>,
+    stored_fields: &BTreeMap<(String, String), (String, String)>,
+    stale_errors: &mut Vec<((PathBuf, proc_macro2::Span), String)>,
+    existing_resolvers: &mut BTreeSet<(String, String)>,
     fields: &mut BTreeMap<(String, String), PathBuf>,
     paths: &mut BTreeSet<PathBuf>,
     writes: &mut Vec<PlannedWrite>,
@@ -1131,6 +1212,9 @@ fn reconcile_external_children_in(
                 inline_items,
                 &module_directory.join(module_name),
                 desired,
+                stored_fields,
+                stale_errors,
+                existing_resolvers,
                 fields,
                 paths,
                 writes,
@@ -1191,12 +1275,16 @@ fn reconcile_external_children_in(
             let Some(coordinate) = field_resolver_coordinate(implementation) else {
                 continue;
             };
+            existing_resolvers.insert(coordinate.clone());
             let Some(resolver) = desired.get(&coordinate) else {
                 anchor.get_or_insert(implementation);
                 reconcile_stale_field_resolver(
                     implementation,
                     &coordinate,
                     None,
+                    stored_fields,
+                    &path,
+                    stale_errors,
                     &source,
                     source_offset,
                     &mut edits,
@@ -1213,6 +1301,9 @@ fn reconcile_external_children_in(
                     implementation,
                     &coordinate,
                     Some(resolver.subscription),
+                    stored_fields,
+                    &path,
+                    stale_errors,
                     &source,
                     source_offset,
                     &mut edits,
@@ -1253,6 +1344,9 @@ fn reconcile_external_children_in(
         let inline_anchor = reconcile_inline_modules(
             &ast.items,
             desired,
+            stored_fields,
+            stale_errors,
+            existing_resolvers,
             fields,
             &path,
             &source,
@@ -1266,7 +1360,7 @@ fn reconcile_external_children_in(
         anchor = anchor.or(inline_anchor);
         let updated = match anchor {
             Some(anchor) => {
-                apply_edits(&source, source_offset, anchor, edits).map_err(|source| {
+                apply_edits(&source, source_offset, anchor.span(), edits).map_err(|source| {
                     BuildError::ResolverSource {
                         path: path.clone(),
                         source,
@@ -1279,7 +1373,18 @@ fn reconcile_external_children_in(
             path: path.clone(),
             source,
         })?;
-        reconcile_external_children(root, &path, &ast, desired, fields, paths, writes)?;
+        reconcile_external_children(
+            root,
+            &path,
+            &ast,
+            desired,
+            stored_fields,
+            stale_errors,
+            existing_resolvers,
+            fields,
+            paths,
+            writes,
+        )?;
         paths.insert(path.clone());
         if updated != source {
             writes.push(PlannedWrite {
@@ -1378,10 +1483,14 @@ fn update_existing(
     source: &str,
     root_objects: &[syn::Ident],
     root_resolvers: &[syn::Ident],
-    objects: &[syn::Ident],
+    object_plans: &[ObjectStructPlan],
+    reexported_structs: &BTreeMap<String, StructTarget>,
     field_resolvers: &[FieldResolver],
+    stored_fields: &BTreeMap<(String, String), (String, String)>,
+    existing_resolvers: &BTreeSet<(String, String)>,
     external_fields: &BTreeMap<(String, String), PathBuf>,
     reserved_names: &BTreeSet<String>,
+    stale_errors: &mut Vec<((PathBuf, proc_macro2::Span), String)>,
 ) -> syn::Result<String> {
     let ast = syn::parse_file(source)?;
     // parse_file removes these prefixes before assigning token byte ranges.
@@ -1401,8 +1510,9 @@ fn update_existing(
     let query_context_generics = context_generics(query_generics, query_context);
     let mut scope = RenderScope::from_items(&ast.items);
     scope.names.extend(
-        objects
+        object_plans
             .iter()
+            .map(|plan| &plan.ident)
             .chain(root_objects)
             .map(|name| name.unraw().to_string()),
     );
@@ -1473,6 +1583,9 @@ fn update_existing(
     let _ = reconcile_inline_modules(
         &ast.items,
         &desired_fields,
+        stored_fields,
+        stale_errors,
+        &mut BTreeSet::new(),
         &mut relocated_fields,
         path,
         source,
@@ -1504,11 +1617,78 @@ fn update_existing(
     let desired_fields = reconcile_field_resolvers(
         &ast,
         &local_field_resolvers,
+        stored_fields,
+        path,
+        stale_errors,
         &scope,
         source,
         source_offset,
         &mut edits,
     )?;
+
+    let local_type_names = ast
+        .items
+        .iter()
+        .filter_map(item_type_name)
+        .collect::<BTreeSet<_>>();
+    let stored_aliases = collect_stored_aliases(&ast.items);
+    let object_plan_by_name = object_plans
+        .iter()
+        .map(|plan| (plan.mapped_name.as_str(), plan))
+        .collect::<BTreeMap<_, _>>();
+    let mut reconciled_objects = BTreeSet::new();
+    for item in &ast.items {
+        match item {
+            Item::Struct(item_struct) => {
+                let name = item_struct.ident.unraw().to_string();
+                if let Some(plan) = object_plan_by_name.get(name.as_str()) {
+                    reconcile_object_struct(
+                        item_struct,
+                        plan,
+                        &scope,
+                        &local_type_names,
+                        &stored_aliases,
+                        existing_resolvers,
+                        true,
+                        source,
+                        source_offset,
+                        &mut edits,
+                    )?;
+                    reconciled_objects.insert(name);
+                }
+            }
+            other => {
+                if let Some(name) = item_type_name(other)
+                    && let Some(plan) = object_plan_by_name.get(name.as_str())
+                {
+                    return Err(syn::Error::new_spanned(
+                        other,
+                        format!(
+                            "Parent type {} must be declared as a struct",
+                            plan.graphql_name
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    for (name, target) in reexported_structs {
+        if target.file_path == path && !target.inline_path.is_empty() {
+            let plan = object_plan_by_name[name.as_str()];
+            reconcile_inline_struct(
+                &ast.items,
+                &target.inline_path,
+                plan,
+                existing_resolvers,
+                source,
+                source_offset,
+                &mut edits,
+            )?;
+            reconciled_objects.insert(name.clone());
+        } else if target.file_path != path {
+            reconciled_objects.insert(name.clone());
+        }
+    }
 
     let defined_types = ast
         .items
@@ -1522,12 +1702,10 @@ fn update_existing(
         .map(|(object, _)| object)
         .filter(|object| !defined_types.contains(&object.unraw().to_string()))
         .map(|object| format!("#[allow(non_camel_case_types)]\npub struct {object};"));
-    let object_declarations = objects
+    let object_declarations = object_plans
         .iter()
-        .filter(|object| !defined_types.contains(&object.unraw().to_string()))
-        .map(|object| {
-            format!("#[allow(non_camel_case_types)]\n#[derive(Clone, Copy)]\npub struct {object};")
-        });
+        .filter(|plan| !reconciled_objects.contains(&plan.mapped_name))
+        .map(|plan| render_object_struct(plan, &scope));
     let mut additions = root_declarations
         .chain(object_declarations)
         .collect::<Vec<_>>();
@@ -1572,12 +1750,16 @@ fn update_existing(
         });
     }
 
-    apply_edits(source, source_offset, implementation, edits)
+    apply_edits(source, source_offset, implementation.span(), edits)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconcile_inline_modules<'a>(
     items: &'a [Item],
     desired_fields: &BTreeMap<(String, String), &FieldResolver>,
+    stored_fields: &BTreeMap<(String, String), (String, String)>,
+    stale_errors: &mut Vec<((PathBuf, proc_macro2::Span), String)>,
+    existing_resolvers: &mut BTreeSet<(String, String)>,
     relocated_fields: &mut BTreeMap<(String, String), PathBuf>,
     source_path: &Path,
     source: &str,
@@ -1598,12 +1780,16 @@ fn reconcile_inline_modules<'a>(
             let Some(coordinate) = field_resolver_coordinate(implementation) else {
                 continue;
             };
+            existing_resolvers.insert(coordinate.clone());
             let Some(resolver) = desired_fields.get(&coordinate) else {
                 anchor.get_or_insert(implementation);
                 reconcile_stale_field_resolver(
                     implementation,
                     &coordinate,
                     None,
+                    stored_fields,
+                    source_path,
+                    stale_errors,
                     source,
                     source_offset,
                     edits,
@@ -1616,6 +1802,9 @@ fn reconcile_inline_modules<'a>(
                     implementation,
                     &coordinate,
                     Some(resolver.subscription),
+                    stored_fields,
+                    source_path,
+                    stale_errors,
                     source,
                     source_offset,
                     edits,
@@ -1645,6 +1834,9 @@ fn reconcile_inline_modules<'a>(
         if let Some(nested_anchor) = reconcile_inline_modules(
             inline_items,
             desired_fields,
+            stored_fields,
+            stale_errors,
+            existing_resolvers,
             relocated_fields,
             source_path,
             source,
@@ -1901,9 +2093,13 @@ impl<'ast> Visit<'ast> for GenericReferences<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconcile_field_resolvers<'a>(
     ast: &syn::File,
     field_resolvers: &'a [FieldResolver],
+    stored_fields: &BTreeMap<(String, String), (String, String)>,
+    source_path: &Path,
+    stale_errors: &mut Vec<((PathBuf, proc_macro2::Span), String)>,
     scope: &RenderScope,
     source: &str,
     source_offset: usize,
@@ -1934,6 +2130,9 @@ fn reconcile_field_resolvers<'a>(
                 item,
                 &coordinate,
                 Some(resolver.subscription),
+                stored_fields,
+                source_path,
+                stale_errors,
                 source,
                 source_offset,
                 edits,
@@ -1943,16 +2142,30 @@ fn reconcile_field_resolvers<'a>(
         if let Some(resolver) = desired_fields.remove(&coordinate) {
             reconcile_field_resolver(item, resolver, scope, edits, true)?;
         } else {
-            reconcile_stale_field_resolver(item, &coordinate, None, source, source_offset, edits)?;
+            reconcile_stale_field_resolver(
+                item,
+                &coordinate,
+                None,
+                stored_fields,
+                source_path,
+                stale_errors,
+                source,
+                source_offset,
+                edits,
+            )?;
         }
     }
     Ok(desired_fields)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconcile_stale_field_resolver(
     implementation: &syn::ItemImpl,
     coordinate: &(String, String),
     required_subscription: Option<bool>,
+    stored_fields: &BTreeMap<(String, String), (String, String)>,
+    source_path: &Path,
+    stale_errors: &mut Vec<((PathBuf, proc_macro2::Span), String)>,
     source: &str,
     source_offset: usize,
     edits: &mut Vec<Edit>,
@@ -1992,13 +2205,19 @@ fn reconcile_stale_field_resolver(
                 "Cannot change application-written resolver {}.{} from {current} to {desired} automatically",
                 coordinate.0, coordinate.1
             )
+        } else if let Some((graphql_object, struct_field)) = stored_fields.get(coordinate) {
+            format!(
+                "Cannot remove application-written resolver {}.{} automatically; it is replaced by stored field {} on struct {}",
+                graphql_object, struct_field, struct_field, graphql_object
+            )
         } else {
             format!(
                 "Cannot remove application-written resolver {}.{} automatically",
                 coordinate.0, coordinate.1
             )
         };
-        return Err(syn::Error::new_spanned(resolve, message));
+        stale_errors.push(((source_path.to_owned(), resolve.span()), message));
+        return Ok(());
     }
     edits.push(Edit {
         range: implementation.span().byte_range(),
@@ -2299,7 +2518,7 @@ fn equivalent_path_arguments(left: &PathArguments, right: &PathArguments) -> boo
 fn apply_edits(
     source: &str,
     source_offset: usize,
-    implementation: &syn::ItemImpl,
+    anchor: proc_macro2::Span,
     mut edits: Vec<Edit>,
 ) -> syn::Result<String> {
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start));
@@ -2309,8 +2528,8 @@ fn apply_edits(
         edit.range.start += source_offset;
         edit.range.end += source_offset;
         if edit.range.end > next_start || source.get(edit.range.clone()).is_none() {
-            return Err(syn::Error::new_spanned(
-                implementation,
+            return Err(syn::Error::new(
+                anchor,
                 "Invalid or overlapping source edits",
             ));
         }
@@ -2425,16 +2644,10 @@ fn named_composite_resolver_output_type(
         }
         ExtendedType::Interface(_) | ExtendedType::Union(_) => {
             let abstract_type = rust_ident(name.as_str());
-            let members = codegen::abstract_member_names(schema, name)?
+            let valid = codegen::abstract_member_names(schema, name)?
                 .into_iter()
-                .map(|member| {
-                    (!root_names.contains(&member)).then(|| {
-                        let member = rust_ident(member);
-                        quote! { self::#member }
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(quote! { crate::generated::types::#abstract_type<#(#members),*> })
+                .all(|member| !root_names.contains(&member));
+            valid.then(|| quote! { crate::generated::types::#abstract_type })
         }
         _ => None,
     }
@@ -2862,6 +3075,948 @@ struct Edit {
     replacement: String,
 }
 
+struct StoredFieldSpec {
+    graphql_name: String,
+    mapped_name: String,
+    ident: syn::Ident,
+    ty: Type,
+}
+
+struct ObjectStructPlan {
+    graphql_name: String,
+    mapped_name: String,
+    ident: syn::Ident,
+    stored_fields: Vec<StoredFieldSpec>,
+    resolver_fields: BTreeMap<String, String>,
+}
+
+#[derive(Clone)]
+struct StructTarget {
+    file_path: PathBuf,
+    inline_path: Vec<String>,
+}
+
+fn render_object_struct(plan: &ObjectStructPlan, scope: &RenderScope) -> String {
+    if plan.stored_fields.is_empty() {
+        format!("#[allow(non_camel_case_types)]\npub struct {};", plan.ident)
+    } else {
+        let fields = plan
+            .stored_fields
+            .iter()
+            .map(|field| format!("    pub {}: {},", field.ident, scope.render_type(&field.ty)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "#[allow(non_camel_case_types, non_snake_case)]\npub struct {} {{\n{fields}\n}}",
+            plan.ident
+        )
+    }
+}
+
+fn collect_existing_resolvers_in_items(items: &[Item], existing: &mut BTreeSet<(String, String)>) {
+    for item in items {
+        match item {
+            Item::Impl(implementation) => {
+                if let Some(coordinate) = field_resolver_coordinate(implementation) {
+                    existing.insert(coordinate);
+                }
+            }
+            Item::Mod(module) if !is_cfg_test_module(module) => {
+                if let Some((_, inline_items)) = &module.content {
+                    collect_existing_resolvers_in_items(inline_items, existing);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_crate_visible(vis: &syn::Visibility, in_entry_module: bool) -> bool {
+    match vis {
+        syn::Visibility::Public(_) => true,
+        syn::Visibility::Restricted(restricted) => {
+            let segs: Vec<String> = restricted
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.unraw().to_string())
+                .collect();
+            match segs
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["crate"] => true,
+                ["super"] => in_entry_module,
+                _ => false,
+            }
+        }
+        syn::Visibility::Inherited => false,
+    }
+}
+
+fn collect_stored_aliases_in_tree(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    aliases: &mut BTreeSet<String>,
+) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.unraw().to_string());
+            collect_stored_aliases_in_tree(&path.tree, prefix, aliases);
+            prefix.pop();
+        }
+        syn::UseTree::Rename(rename) => {
+            if prefix.len() == 1 && prefix[0] == "necrassrs" && rename.ident.unraw() == "Stored" {
+                aliases.insert(rename.rename.unraw().to_string());
+            }
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_stored_aliases_in_tree(item, prefix, aliases);
+            }
+        }
+        syn::UseTree::Name(_) | syn::UseTree::Glob(_) => {}
+    }
+}
+
+fn collect_stored_aliases(items: &[Item]) -> BTreeSet<String> {
+    let mut aliases = BTreeSet::new();
+    for item in items {
+        if let Item::Use(item_use) = item {
+            collect_stored_aliases_in_tree(&item_use.tree, &mut Vec::new(), &mut aliases);
+        }
+    }
+    aliases
+}
+
+fn stored_wrapper_inner_type<'a>(
+    ty: &'a Type,
+    local_type_names: &BTreeSet<String>,
+    stored_aliases: &BTreeSet<String>,
+) -> Option<&'a Type> {
+    let ty = match ty {
+        Type::Group(group) => &*group.elem,
+        Type::Paren(paren) => &*paren.elem,
+        other => other,
+    };
+    let Type::Path(path) = ty else { return None };
+    if path.qself.is_some() {
+        return None;
+    }
+    let segs: Vec<String> = path
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.unraw().to_string())
+        .collect();
+    let is_stored = match segs
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["Stored"] => path.path.leading_colon.is_none() && !local_type_names.contains("Stored"),
+        ["necrassrs", "Stored"] => true,
+        [single] => {
+            path.path.leading_colon.is_none()
+                && stored_aliases.contains(*single)
+                && !local_type_names.contains(*single)
+        }
+        _ => false,
+    };
+    if !is_stored {
+        return None;
+    }
+    let last = path.path.segments.last()?;
+    let PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    if args.args.len() != 1 {
+        return None;
+    }
+    match args.args.first()? {
+        GenericArgument::Type(inner) => Some(inner),
+        _ => None,
+    }
+}
+
+fn field_removal_range(source: &str, source_offset: usize, field: &syn::Field) -> Range<usize> {
+    let raw = field.span().byte_range();
+    let mut start = raw.start;
+    let mut end = raw.end;
+
+    // Consume trailing spaces and optional comma + single newline.
+    let tail = &source[source_offset + end..];
+    let mut advance = 0usize;
+    let bytes = tail.as_bytes();
+    while advance < bytes.len() && (bytes[advance] == b' ' || bytes[advance] == b'\t') {
+        advance += 1;
+    }
+    if advance < bytes.len() && bytes[advance] == b',' {
+        advance += 1;
+        while advance < bytes.len() && (bytes[advance] == b' ' || bytes[advance] == b'\t') {
+            advance += 1;
+        }
+        if advance < bytes.len() && bytes[advance] == b'\r' {
+            advance += 1;
+        }
+        if advance < bytes.len() && bytes[advance] == b'\n' {
+            advance += 1;
+        }
+        end += advance;
+    }
+
+    // Consume leading indentation on the same line only.
+    let head = &source[source_offset..source_offset + start];
+    let line_start = head.rfind('\n').map_or(0, |pos| pos + 1);
+    if head[line_start..].bytes().all(|b| b == b' ' || b == b'\t') {
+        start = line_start;
+    }
+
+    start..end
+}
+
+fn is_legacy_clone_copy_derive(attr: &syn::Attribute) -> bool {
+    quote!(#attr).to_string() == "# [derive (Clone , Copy)]"
+}
+
+fn attr_removal_range(source: &str, source_offset: usize, attr: &syn::Attribute) -> Range<usize> {
+    let raw = attr.span().byte_range();
+    let mut start = raw.start;
+    let mut end = raw.end;
+    let tail = &source[source_offset + end..];
+    let mut advance = 0usize;
+    let bytes = tail.as_bytes();
+    while advance < bytes.len() && (bytes[advance] == b' ' || bytes[advance] == b'\t') {
+        advance += 1;
+    }
+    if advance < bytes.len() && bytes[advance] == b'\r' {
+        advance += 1;
+    }
+    if advance < bytes.len() && bytes[advance] == b'\n' {
+        advance += 1;
+    }
+    end += advance;
+    let head = &source[source_offset..source_offset + start];
+    let line_start = head.rfind('\n').map_or(0, |pos| pos + 1);
+    if head[line_start..].bytes().all(|b| b == b' ' || b == b'\t') {
+        start = line_start;
+    }
+    start..end
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_object_struct(
+    item: &syn::ItemStruct,
+    plan: &ObjectStructPlan,
+    scope: &RenderScope,
+    local_type_names: &BTreeSet<String>,
+    stored_aliases: &BTreeSet<String>,
+    existing_resolvers: &BTreeSet<(String, String)>,
+    in_entry_module: bool,
+    source: &str,
+    source_offset: usize,
+    edits: &mut Vec<Edit>,
+) -> syn::Result<()> {
+    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(
+            &item.generics,
+            format!(
+                "Parent struct {} cannot declare generic parameters",
+                plan.graphql_name
+            ),
+        ));
+    }
+    if !is_crate_visible(&item.vis, in_entry_module) {
+        return Err(syn::Error::new_spanned(
+            item,
+            format!(
+                "Parent struct {} must be at least pub(crate) visible",
+                plan.graphql_name
+            ),
+        ));
+    }
+    match &item.fields {
+        syn::Fields::Unnamed(fields) => {
+            if !plan.stored_fields.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    fields,
+                    format!(
+                        "Parent struct {} has stored SDL fields and cannot be a tuple struct",
+                        plan.graphql_name
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        syn::Fields::Unit => {
+            if plan.stored_fields.is_empty() {
+                return Ok(());
+            }
+            for attr in &item.attrs {
+                if is_legacy_clone_copy_derive(attr) {
+                    edits.push(Edit {
+                        range: attr_removal_range(source, source_offset, attr),
+                        replacement: String::new(),
+                    });
+                }
+            }
+            let semi = item.semi_token.expect("unit struct must have semicolon");
+            let fields = plan
+                .stored_fields
+                .iter()
+                .map(|field| format!("    pub {}: {},", field.ident, scope.render_type(&field.ty)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            edits.push(Edit {
+                range: semi.span.byte_range(),
+                replacement: format!(" {{\n{fields}\n}}"),
+            });
+            Ok(())
+        }
+        syn::Fields::Named(named) => {
+            let desired_stored = plan
+                .stored_fields
+                .iter()
+                .map(|field| (field.mapped_name.as_str(), field))
+                .collect::<BTreeMap<_, _>>();
+            let mut seen_stored = BTreeSet::new();
+            let mut removed_indices = BTreeSet::new();
+
+            for (index, field) in named.named.iter().enumerate() {
+                let ident = field.ident.as_ref().expect("named field must have ident");
+                let field_name = ident.unraw().to_string();
+                if let Some(sdl_resolver_field) = plan.resolver_fields.get(&field_name) {
+                    let coord = (plan.mapped_name.clone(), field_name.clone());
+                    if existing_resolvers.contains(&coord)
+                        || !is_crate_visible(&field.vis, in_entry_module)
+                    {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            format!(
+                                "Struct field {}.{} collides with resolver-backed SDL field {}.{}",
+                                plan.graphql_name,
+                                field_name,
+                                plan.graphql_name,
+                                sdl_resolver_field
+                            ),
+                        ));
+                    }
+                    removed_indices.insert(index);
+                    edits.push(Edit {
+                        range: field_removal_range(source, source_offset, field),
+                        replacement: String::new(),
+                    });
+                    continue;
+                }
+                if let Some(desired) = desired_stored.get(field_name.as_str()) {
+                    seen_stored.insert(field_name);
+                    if !is_crate_visible(&field.vis, in_entry_module) {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            format!(
+                                "Stored field {}.{} must be at least pub(crate)",
+                                plan.graphql_name, desired.graphql_name
+                            ),
+                        ));
+                    }
+                    if let Some(inner) =
+                        stored_wrapper_inner_type(&field.ty, local_type_names, stored_aliases)
+                    {
+                        if !equivalent_output_type(inner, &desired.ty) {
+                            edits.push(Edit {
+                                range: inner.span().byte_range(),
+                                replacement: scope.render_type(&desired.ty),
+                            });
+                        } else {
+                            scope.repair_type(inner, edits);
+                        }
+                    } else if !equivalent_output_type(&field.ty, &desired.ty) {
+                        edits.push(Edit {
+                            range: field.ty.span().byte_range(),
+                            replacement: scope.render_type(&desired.ty),
+                        });
+                    } else {
+                        scope.repair_type(&field.ty, edits);
+                    }
+                }
+            }
+
+            let missing = plan
+                .stored_fields
+                .iter()
+                .filter(|field| !seen_stored.contains(&field.mapped_name))
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                let close_brace = named.brace_token.span.close().byte_range().start;
+                let last_retained = named
+                    .named
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(index, _)| !removed_indices.contains(index));
+                if let Some((last_idx, last_field)) = last_retained
+                    && last_idx + 1 == named.named.len()
+                    && !named.named.trailing_punct()
+                {
+                    let last_end = last_field.span().byte_range().end;
+                    edits.push(Edit {
+                        range: last_end..last_end,
+                        replacement: String::from(","),
+                    });
+                }
+                let rendered = missing
+                    .iter()
+                    .map(|field| {
+                        format!("    pub {}: {},", field.ident, scope.render_type(&field.ty))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let before_close = &source[source_offset..source_offset + close_brace];
+                let prefix = if before_close.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                edits.push(Edit {
+                    range: close_brace..close_brace,
+                    replacement: format!("{prefix}{rendered}\n"),
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_inline_struct(
+    items: &[Item],
+    inline_path: &[String],
+    plan: &ObjectStructPlan,
+    existing_resolvers: &BTreeSet<(String, String)>,
+    source: &str,
+    source_offset: usize,
+    edits: &mut Vec<Edit>,
+) -> syn::Result<()> {
+    let Some((first, rest)) = inline_path.split_first() else {
+        let scope = RenderScope::from_items(items);
+        let local_type_names = items
+            .iter()
+            .filter_map(item_type_name)
+            .collect::<BTreeSet<_>>();
+        let stored_aliases = collect_stored_aliases(items);
+        let item_struct = items.iter().find_map(|item| match item {
+            Item::Struct(s) if s.ident.unraw() == plan.mapped_name => Some(s),
+            _ => None,
+        });
+        let Some(item_struct) = item_struct else {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                format!(
+                    "Re-exported parent struct {} was not found",
+                    plan.graphql_name
+                ),
+            ));
+        };
+        return reconcile_object_struct(
+            item_struct,
+            plan,
+            &scope,
+            &local_type_names,
+            &stored_aliases,
+            existing_resolvers,
+            false,
+            source,
+            source_offset,
+            edits,
+        );
+    };
+    let Some(module) = items.iter().find_map(|item| match item {
+        Item::Mod(m) if !is_cfg_test_module(m) && m.ident.unraw() == first.as_str() => Some(m),
+        _ => None,
+    }) else {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!(
+                "Inline module '{first}' for parent struct {} was not found",
+                plan.graphql_name
+            ),
+        ));
+    };
+    let Some((_, inner_items)) = &module.content else {
+        return Err(syn::Error::new_spanned(
+            module,
+            format!(
+                "Module '{first}' for parent struct {} is not inline",
+                plan.graphql_name
+            ),
+        ));
+    };
+    reconcile_inline_struct(
+        inner_items,
+        rest,
+        plan,
+        existing_resolvers,
+        source,
+        source_offset,
+        edits,
+    )
+}
+
+enum ReexportEntry {
+    Path(Vec<String>, proc_macro2::Span),
+    Rename(String, proc_macro2::Span),
+    Glob(proc_macro2::Span),
+}
+
+fn collect_reexports(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<ReexportEntry>) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.unraw().to_string());
+            collect_reexports(&path.tree, prefix, out);
+            prefix.pop();
+        }
+        syn::UseTree::Name(name) => {
+            let mut full = prefix.clone();
+            full.push(name.ident.unraw().to_string());
+            out.push(ReexportEntry::Path(full, name.span()));
+        }
+        syn::UseTree::Rename(rename) => {
+            out.push(ReexportEntry::Rename(
+                rename.rename.unraw().to_string(),
+                rename.span(),
+            ));
+        }
+        syn::UseTree::Glob(glob) => {
+            out.push(ReexportEntry::Glob(glob.span()));
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_reexports(item, prefix, out);
+            }
+        }
+    }
+}
+
+fn resolve_reexported_structs(
+    root: &Path,
+    entry_path: &Path,
+    entry_ast: &syn::File,
+    object_plans: &[ObjectStructPlan],
+) -> Result<BTreeMap<String, StructTarget>, BuildError> {
+    let desired: BTreeMap<&str, &ObjectStructPlan> = object_plans
+        .iter()
+        .map(|plan| (plan.mapped_name.as_str(), plan))
+        .collect();
+    let direct_types: BTreeSet<String> =
+        entry_ast.items.iter().filter_map(item_type_name).collect();
+    let mut result = BTreeMap::new();
+    let mut has_glob = None;
+
+    for item in &entry_ast.items {
+        let Item::Use(item_use) = item else { continue };
+        if !is_crate_visible(&item_use.vis, true) {
+            continue;
+        }
+        let mut entries = Vec::new();
+        collect_reexports(&item_use.tree, &mut Vec::new(), &mut entries);
+        for entry in entries {
+            match entry {
+                ReexportEntry::Glob(span) => {
+                    has_glob.get_or_insert(span);
+                }
+                ReexportEntry::Rename(name, span) => {
+                    if let Some(plan) = desired.get(name.as_str()) {
+                        return Err(BuildError::ResolverSource {
+                            path: entry_path.to_owned(),
+                            source: syn::Error::new(
+                                span,
+                                format!(
+                                    "Aliased re-export for parent struct {} is not supported",
+                                    plan.graphql_name
+                                ),
+                            ),
+                        });
+                    }
+                }
+                ReexportEntry::Path(segments, span) => {
+                    let Some(exported) = segments.last() else {
+                        continue;
+                    };
+                    let Some(plan) = desired.get(exported.as_str()) else {
+                        continue;
+                    };
+                    if item_use.leading_colon.is_some() {
+                        return Err(BuildError::ResolverSource {
+                            path: entry_path.to_owned(),
+                            source: syn::Error::new(
+                                span,
+                                format!(
+                                    "External re-export for parent struct {} is not supported",
+                                    plan.graphql_name
+                                ),
+                            ),
+                        });
+                    }
+                    if direct_types.contains(exported) || result.contains_key(exported) {
+                        return Err(BuildError::ResolverSource {
+                            path: entry_path.to_owned(),
+                            source: syn::Error::new(
+                                span,
+                                format!(
+                                    "Duplicate declaration for parent struct {}",
+                                    plan.graphql_name
+                                ),
+                            ),
+                        });
+                    }
+                    let mod_path = if segments.first().map(String::as_str) == Some("self") {
+                        &segments[1..segments.len() - 1]
+                    } else {
+                        &segments[..segments.len() - 1]
+                    };
+                    if mod_path.is_empty() {
+                        return Err(BuildError::ResolverSource {
+                            path: entry_path.to_owned(),
+                            source: syn::Error::new(
+                                span,
+                                format!(
+                                    "Invalid re-export path for parent struct {}",
+                                    plan.graphql_name
+                                ),
+                            ),
+                        });
+                    }
+                    let mut visited = BTreeSet::new();
+                    let target = follow_module_path_to_struct(
+                        root,
+                        entry_path,
+                        &entry_ast.items,
+                        &[],
+                        mod_path,
+                        exported,
+                        plan,
+                        span,
+                        &mut visited,
+                    )?;
+                    result.insert(exported.clone(), target);
+                }
+            }
+        }
+    }
+    if let Some(span) = has_glob {
+        for plan in object_plans {
+            if !direct_types.contains(&plan.mapped_name) && !result.contains_key(&plan.mapped_name)
+            {
+                return Err(BuildError::ResolverSource {
+                    path: entry_path.to_owned(),
+                    source: syn::Error::new(
+                        span,
+                        format!(
+                            "Glob re-exports are not supported for parent struct {}",
+                            plan.graphql_name
+                        ),
+                    ),
+                });
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn follow_module_path_to_struct(
+    root: &Path,
+    current_file: &Path,
+    current_items: &[Item],
+    current_inline: &[String],
+    remaining_mods: &[String],
+    struct_name: &str,
+    plan: &ObjectStructPlan,
+    err_span: proc_macro2::Span,
+    visited: &mut BTreeSet<(PathBuf, Vec<String>)>,
+) -> Result<StructTarget, BuildError> {
+    let Some((first_mod, rest_mods)) = remaining_mods.split_first() else {
+        let key = (current_file.to_owned(), current_inline.to_vec());
+        if !visited.insert(key) {
+            return Err(BuildError::ResolverSource {
+                path: current_file.to_owned(),
+                source: syn::Error::new(
+                    err_span,
+                    format!("Cyclic re-export for parent struct {}", plan.graphql_name),
+                ),
+            });
+        }
+        for item in current_items {
+            match item {
+                Item::Struct(s) if s.ident.unraw() == struct_name => {
+                    return Ok(StructTarget {
+                        file_path: current_file.to_owned(),
+                        inline_path: current_inline.to_vec(),
+                    });
+                }
+                other if item_type_name(other).as_deref() == Some(struct_name) => {
+                    return Err(BuildError::ResolverSource {
+                        path: current_file.to_owned(),
+                        source: syn::Error::new_spanned(
+                            other,
+                            format!(
+                                "Parent type {} must be declared as a struct",
+                                plan.graphql_name
+                            ),
+                        ),
+                    });
+                }
+                _ => {}
+            }
+        }
+        // Follow nested pub use re-export inside the target module.
+        for item in current_items {
+            let Item::Use(item_use) = item else { continue };
+            let mut entries = Vec::new();
+            collect_reexports(&item_use.tree, &mut Vec::new(), &mut entries);
+            for entry in entries {
+                match entry {
+                    ReexportEntry::Rename(name, span) if name == struct_name => {
+                        return Err(BuildError::ResolverSource {
+                            path: current_file.to_owned(),
+                            source: syn::Error::new(
+                                span,
+                                format!(
+                                    "Aliased re-export for parent struct {} is not supported",
+                                    plan.graphql_name
+                                ),
+                            ),
+                        });
+                    }
+                    ReexportEntry::Path(segments, span)
+                        if segments.last().map(String::as_str) == Some(struct_name) =>
+                    {
+                        if item_use.leading_colon.is_some() {
+                            return Err(BuildError::ResolverSource {
+                                path: current_file.to_owned(),
+                                source: syn::Error::new(
+                                    span,
+                                    format!(
+                                        "External re-export for parent struct {} is not supported",
+                                        plan.graphql_name
+                                    ),
+                                ),
+                            });
+                        }
+                        let mod_path = if segments.first().map(String::as_str) == Some("self") {
+                            &segments[1..segments.len() - 1]
+                        } else {
+                            &segments[..segments.len() - 1]
+                        };
+                        return follow_module_path_to_struct(
+                            root,
+                            current_file,
+                            current_items,
+                            current_inline,
+                            mod_path,
+                            struct_name,
+                            plan,
+                            span,
+                            visited,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return Err(BuildError::ResolverSource {
+            path: current_file.to_owned(),
+            source: syn::Error::new(
+                err_span,
+                format!(
+                    "Re-exported parent struct {} was not found",
+                    plan.graphql_name
+                ),
+            ),
+        });
+    };
+
+    let Some(module) = current_items.iter().find_map(|item| match item {
+        Item::Mod(m) if !is_cfg_test_module(m) && m.ident.unraw() == first_mod.as_str() => Some(m),
+        _ => None,
+    }) else {
+        return Err(BuildError::ResolverSource {
+            path: current_file.to_owned(),
+            source: syn::Error::new(
+                err_span,
+                format!(
+                    "Re-export for parent struct {} must target a reachable resolver module",
+                    plan.graphql_name
+                ),
+            ),
+        });
+    };
+    if let Some((_, inline_items)) = &module.content {
+        let mut next_inline = current_inline.to_vec();
+        next_inline.push(first_mod.clone());
+        return follow_module_path_to_struct(
+            root,
+            current_file,
+            inline_items,
+            &next_inline,
+            rest_mods,
+            struct_name,
+            plan,
+            err_span,
+            visited,
+        );
+    }
+    let mut module_dir = if current_file.ends_with("mod.rs") {
+        current_file.parent().unwrap_or(Path::new("")).to_owned()
+    } else {
+        current_file.with_extension("")
+    };
+    for seg in current_inline {
+        module_dir = module_dir.join(seg);
+    }
+    let file_path = module_dir.join(format!("{first_mod}.rs"));
+    let mod_path = module_dir.join(first_mod).join("mod.rs");
+    let target_file = match (source_exists(&file_path)?, source_exists(&mod_path)?) {
+        (true, false) => file_path,
+        (false, true) => mod_path,
+        _ => {
+            return Err(BuildError::ResolverSource {
+                path: current_file.to_owned(),
+                source: syn::Error::new_spanned(
+                    module,
+                    format!(
+                        "Could not locate module '{first_mod}' for parent struct {}",
+                        plan.graphql_name
+                    ),
+                ),
+            });
+        }
+    };
+    let source = read_existing(root, &target_file)?.ok_or_else(|| BuildError::Io {
+        path: target_file.clone(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Resolver module source does not exist",
+        ),
+    })?;
+    let ast = syn::parse_file(&source).map_err(|source| BuildError::ResolverSource {
+        path: target_file.clone(),
+        source,
+    })?;
+    follow_module_path_to_struct(
+        root,
+        &target_file,
+        &ast.items,
+        &[],
+        rest_mods,
+        struct_name,
+        plan,
+        err_span,
+        visited,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_external_reexported_structs(
+    root: &Path,
+    entry_path: &Path,
+    object_plans: &[ObjectStructPlan],
+    reexported_structs: &BTreeMap<String, StructTarget>,
+    existing_resolvers: &BTreeSet<(String, String)>,
+    writes: &mut Vec<PlannedWrite>,
+    watched_paths: &mut BTreeSet<PathBuf>,
+) -> Result<(), BuildError> {
+    let plan_by_name: BTreeMap<&str, &ObjectStructPlan> = object_plans
+        .iter()
+        .map(|plan| (plan.mapped_name.as_str(), plan))
+        .collect();
+    let mut by_file: BTreeMap<PathBuf, Vec<(&ObjectStructPlan, &[String])>> = BTreeMap::new();
+    for (name, target) in reexported_structs {
+        if target.file_path != entry_path {
+            by_file
+                .entry(target.file_path.clone())
+                .or_default()
+                .push((plan_by_name[name.as_str()], target.inline_path.as_slice()));
+        }
+    }
+    for (file_path, targets) in by_file {
+        watched_paths.insert(file_path.clone());
+        let existing_write_idx = writes.iter().position(|w| w.path == file_path);
+        let original = if let Some(idx) = existing_write_idx {
+            writes[idx].original.clone()
+        } else {
+            read_existing(root, &file_path)?
+        };
+        let current = if let Some(idx) = existing_write_idx {
+            writes[idx].updated.clone().unwrap_or_default()
+        } else {
+            original.clone().ok_or_else(|| BuildError::Io {
+                path: file_path.clone(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "Resolver module source does not exist",
+                ),
+            })?
+        };
+        let ast = syn::parse_file(&current).map_err(|source| BuildError::ResolverSource {
+            path: file_path.clone(),
+            source,
+        })?;
+        let source_offset = if current.starts_with('\u{feff}') {
+            3
+        } else {
+            0
+        } + ast.shebang.as_ref().map_or(0, String::len);
+        let mut edits = Vec::new();
+        for (plan, inline_path) in targets {
+            reconcile_inline_struct(
+                &ast.items,
+                inline_path,
+                plan,
+                existing_resolvers,
+                &current,
+                source_offset,
+                &mut edits,
+            )
+            .map_err(|source| BuildError::ResolverSource {
+                path: file_path.clone(),
+                source,
+            })?;
+        }
+        if edits.is_empty() {
+            continue;
+        }
+        let updated = apply_edits(
+            &current,
+            source_offset,
+            proc_macro2::Span::call_site(),
+            edits,
+        )
+        .map_err(|source| BuildError::ResolverSource {
+            path: file_path.clone(),
+            source,
+        })?;
+        syn::parse_file(&updated).map_err(|source| BuildError::ResolverSource {
+            path: file_path.clone(),
+            source,
+        })?;
+        if let Some(idx) = existing_write_idx {
+            writes[idx].updated = Some(updated);
+        } else if original.as_deref() != Some(updated.as_str()) {
+            writes.push(PlannedWrite {
+                path: file_path,
+                original,
+                updated: Some(updated),
+                permissions: None,
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3213,22 +4368,25 @@ impl<C: Sync> ::necrassrs::Resolver<crate::generated::fields::Query::hello, C>
     fn readable_names_and_types_keep_keyword_escapes() {
         let file = ResolverFile::new();
         file.synchronize(
-            "enum Status { OPEN } type Operator { id: ID! type: String! gen: String! } \
+            "enum Status { OPEN } type Operator { id: ID! type: String! gen: String! match(flag: Boolean): String! } \
              type Query { operators: [Operator!]! statuses: [Status!] label: String! }",
         )
         .unwrap();
         let source = file.read();
-        assert!(source.contains("pub struct Operator;"));
-        assert!(source.contains("fields::Operator::id"));
-        assert!(source.contains("fields::Operator::r#type"));
-        assert!(source.contains("fields::Operator::r#gen"));
+        assert!(source.contains("pub struct Operator {"));
+        assert!(source.contains("pub id: necrassrs::Id,"));
+        assert!(source.contains("pub r#type: String,"));
+        assert!(source.contains("pub r#gen: String,"));
+        assert!(source.contains("fields::Operator::r#match"));
+        assert!(!source.contains("fields::Operator::id"));
+        assert!(!source.contains("fields::Operator::r#type"));
+        assert!(!source.contains("fields::Operator::r#gen"));
         assert!(source.contains("type Output = Vec<self::Operator>;"));
         assert!(source.contains("type Output = Option<Vec<crate::generated::types::Status>>;"));
-        assert!(source.contains("type Output = necrassrs::Id;"));
         assert!(source.contains("type Output = String;"));
         assert!(source.contains("-> Result<Self::Output, necrassrs::ResolverError>"));
         file.synchronize(
-            "enum Status { OPEN } type Operator { id: ID! type: String! gen: String! } \
+            "enum Status { OPEN } type Operator { id: ID! type: String! gen: String! match(flag: Boolean): String! } \
              type Query { operators: [Operator!]! statuses: [Status!] label: String! }",
         )
         .unwrap();
@@ -4630,5 +5788,330 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
             Err(BuildError::Io { .. })
         ));
         assert!(!file.directory.join("new.rs").exists());
+    }
+
+    #[test]
+    fn fresh_bootstrap_generates_parent_struct_stored_fields_without_pass_through_resolvers() {
+        let file = ResolverFile::new();
+        let sdl = "type Operator { id: ID! codename: String! badge(size: Int): String! } type Query { operator(codename: String!): Operator }";
+        file.synchronize(sdl).unwrap();
+        let first = file.read();
+        let ast = syn::parse_file(&first).unwrap();
+
+        let operator = ast
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Struct(item) if item.ident.unraw() == "Operator" => Some(item),
+                _ => None,
+            })
+            .expect("Operator struct must be generated");
+        let syn::Fields::Named(fields) = &operator.fields else {
+            panic!("Operator must be a named struct, got: {first}");
+        };
+        let names: Vec<_> = fields
+            .named
+            .iter()
+            .map(|f| f.ident.as_ref().unwrap().unraw().to_string())
+            .collect();
+        assert_eq!(names, vec!["id", "codename"]);
+        assert!(
+            !first.contains("Copy"),
+            "stored-field struct must not derive Copy: {first}"
+        );
+        assert!(first.contains("fields::Query::operator"), "{first}");
+        assert!(first.contains("fields::Operator::badge"), "{first}");
+        assert!(!first.contains("fields::Operator::id"), "{first}");
+        assert!(!first.contains("fields::Operator::codename"), "{first}");
+
+        // Repeated synchronization is idempotent.
+        file.synchronize(sdl).unwrap();
+        assert_eq!(file.read(), first);
+    }
+
+    #[test]
+    fn synchronization_preserves_stored_wrapper_inner_updates_and_app_fields() {
+        let file = ResolverFile::new();
+        file.synchronize(
+            "type Operator { id: ID! codename: String! } type Query { operator: Operator }",
+        )
+        .unwrap();
+        let edited = file.read().replace(
+            "pub id: necrassrs::Id,",
+            "/// keep doc\n    #[allow(dead_code)]\n    pub internal_fk: i64,\n    pub id: necrassrs::Stored<necrassrs::Id>,",
+        );
+        fs::write(&file.path, &edited).unwrap();
+
+        // Change id to nullable, add score, drop codename (preserved under Option C).
+        let next_sdl = "type Operator { id: ID score: Float! } type Query { operator: Operator }";
+        file.synchronize(next_sdl).unwrap();
+        let updated = file.read();
+        assert!(updated.contains("/// keep doc"), "{updated}");
+        assert!(updated.contains("#[allow(dead_code)]"), "{updated}");
+        assert!(updated.contains("pub internal_fk: i64"), "{updated}");
+        assert!(
+            updated.contains("necrassrs::Stored<Option<necrassrs::Id>>"),
+            "{updated}"
+        );
+        assert!(updated.contains("pub score: f64"), "{updated}");
+        assert!(
+            updated.contains("pub codename: String"),
+            "Option C preserves removed field: {updated}"
+        );
+
+        file.synchronize(next_sdl).unwrap();
+        assert_eq!(file.read(), updated);
+    }
+
+    #[test]
+    fn synchronization_upgrades_unit_struct_and_rejects_tuple_or_generic_structs() {
+        let file = ResolverFile::new();
+        file.synchronize("type Operator { details(verbose: Boolean): String! } type Query { operator: Operator }").unwrap();
+        assert!(file.read().contains("pub struct Operator;"));
+
+        file.synchronize("type Operator { id: ID! details(verbose: Boolean): String! } type Query { operator: Operator }").unwrap();
+        let upgraded = file.read();
+        assert!(upgraded.contains("pub id: necrassrs::Id"), "{upgraded}");
+
+        let tuple_file = ResolverFile::new();
+        let tuple_src = "pub struct Query;\npub struct Operator(i64);\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n";
+        fs::write(&tuple_file.path, tuple_src).unwrap();
+        assert!(
+            tuple_file
+                .synchronize("type Operator { id: ID! } type Query { operator: Operator }")
+                .is_err()
+        );
+        assert_eq!(tuple_file.read(), tuple_src);
+
+        let generic_file = ResolverFile::new();
+        let generic_src = "pub struct Query;\npub struct Operator<T> { pub id: necrassrs::Id, pub extra: T }\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n";
+        fs::write(&generic_file.path, generic_src).unwrap();
+        assert!(
+            generic_file
+                .synchronize("type Operator { id: ID! } type Query { operator: Operator }")
+                .is_err()
+        );
+        assert_eq!(generic_file.read(), generic_src);
+    }
+
+    #[test]
+    fn synchronization_rejects_private_stored_field_and_preserves_pub_crate_visibility() {
+        let file = ResolverFile::new();
+        let sdl = "type Operator { id: ID! } type Query { operator: Operator }";
+        file.synchronize(sdl).unwrap();
+
+        let pub_crate = file.read().replace("pub id:", "pub(crate) id:");
+        fs::write(&file.path, &pub_crate).unwrap();
+        file.synchronize(sdl).unwrap();
+        assert_eq!(file.read(), pub_crate);
+
+        let private = file.read().replace("pub(crate) id:", "id:");
+        fs::write(&file.path, &private).unwrap();
+        let err = file.synchronize(sdl).unwrap_err().to_string();
+        assert!(
+            err.contains("Operator.id") && err.contains("pub(crate)"),
+            "{err}"
+        );
+        assert_eq!(file.read(), private);
+    }
+
+    #[test]
+    fn synchronization_rejects_collision_with_resolver_backed_sdl_field_before_writing() {
+        let file = ResolverFile::new();
+        let sdl = "type Department { name: String! } type Operator { id: ID! department: Department! } type Query { operator: Operator }";
+        file.synchronize(sdl).unwrap();
+        let with_collision = file.read().replace(
+            "pub id: necrassrs::Id,",
+            "pub id: necrassrs::Id,\n    pub department: i64,",
+        );
+        fs::write(&file.path, &with_collision).unwrap();
+        let err = file.synchronize(sdl).unwrap_err().to_string();
+        assert!(
+            err.contains("department") && err.contains("Operator"),
+            "{err}"
+        );
+        assert_eq!(file.read(), with_collision);
+    }
+
+    #[test]
+    fn stored_to_resolver_and_resolver_to_stored_transitions_report_all_stale_resolvers() {
+        // 1. Stored -> resolver-backed removes struct field and generates stub.
+        let file = ResolverFile::new();
+        file.synchronize(
+            "type Operator { id: ID! codename: String! } type Query { operator: Operator }",
+        )
+        .unwrap();
+        file.synchronize("type Operator { id: ID! codename(upper: Boolean): String! } type Query { operator: Operator }").unwrap();
+        let after_to_resolver = file.read();
+        assert!(
+            !after_to_resolver.contains("pub codename:"),
+            "{after_to_resolver}"
+        );
+        assert!(
+            after_to_resolver.contains("fields::Operator::codename"),
+            "{after_to_resolver}"
+        );
+
+        // 2. Resolver-backed (untouched stub) -> stored removes stub and adds struct field.
+        file.synchronize(
+            "type Operator { id: ID! codename: String! } type Query { operator: Operator }",
+        )
+        .unwrap();
+        let after_back_to_stored = file.read();
+        assert!(
+            after_back_to_stored.contains("pub codename: String"),
+            "{after_back_to_stored}"
+        );
+        assert!(
+            !after_back_to_stored.contains("fields::Operator::codename"),
+            "{after_back_to_stored}"
+        );
+
+        // 3. Multiple application-owned resolvers -> stored fails before writing, naming EACH resolver and struct field.
+        let edited_file = ResolverFile::new();
+        let two_resolvers = "type Operator { id(raw: Boolean): ID! codename(upper: Boolean): String! } type Query { operator: Operator }";
+        edited_file.synchronize(two_resolvers).unwrap();
+        let edited_src = edited_file
+            .read()
+            .replace("::core::unimplemented!()", "todo!()");
+        fs::write(&edited_file.path, &edited_src).unwrap();
+        let err = edited_file
+            .synchronize(
+                "type Operator { id: ID! codename: String! } type Query { operator: Operator }",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Operator.id"), "{err}");
+        assert!(err.contains("Operator.codename"), "{err}");
+        assert!(err.contains("struct Operator"), "{err}");
+        assert_eq!(edited_file.read(), edited_src);
+    }
+
+    #[test]
+    fn synchronization_tracks_parent_struct_via_pub_use_and_rejects_invalid_reexports() {
+        let file = ResolverFile::new();
+        let sub_dir = file.directory.join("resolvers");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let op_file = sub_dir.join("operator.rs");
+        let helper_file = sub_dir.join("helper.rs");
+        fs::write(
+            &op_file,
+            "pub struct Operator {\n    pub id: necrassrs::Id,\n}\n",
+        )
+        .unwrap();
+        fs::write(&helper_file, "struct Operator { private_only: i32 }\n").unwrap();
+        fs::write(
+            &file.path,
+            "mod operator;\nmod helper;\npub use self::operator::Operator;\npub struct Query;\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n",
+        )
+        .unwrap();
+
+        file.synchronize(
+            "type Operator { id: ID! codename: String! } type Query { operator: Operator }",
+        )
+        .unwrap();
+        let updated_op = fs::read_to_string(&op_file).unwrap();
+        assert!(updated_op.contains("pub codename: String"), "{updated_op}");
+        assert_eq!(
+            fs::read_to_string(&helper_file).unwrap(),
+            "struct Operator { private_only: i32 }\n"
+        );
+
+        // pub(super) inside submodule is NOT visible to crate::generated::dispatch.
+        let bad_vis = updated_op.replace("pub id:", "pub(super) id:");
+        fs::write(&op_file, &bad_vis).unwrap();
+        assert!(
+            file.synchronize(
+                "type Operator { id: ID! codename: String! } type Query { operator: Operator }"
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(&op_file).unwrap(), bad_vis);
+
+        // Aliased re-export is rejected before writing.
+        let alias_file = ResolverFile::new();
+        let alias_dir = alias_file.directory.join("resolvers");
+        fs::create_dir_all(&alias_dir).unwrap();
+        fs::write(
+            alias_dir.join("op.rs"),
+            "pub struct InternalOp { pub id: necrassrs::Id }\n",
+        )
+        .unwrap();
+        let alias_src = "mod op;\npub use self::op::InternalOp as Operator;\npub struct Query;\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n";
+        fs::write(&alias_file.path, alias_src).unwrap();
+        assert!(
+            alias_file
+                .synchronize("type Operator { id: ID! } type Query { operator: Operator }")
+                .is_err()
+        );
+        assert_eq!(alias_file.read(), alias_src);
+    }
+
+    #[test]
+    fn synchronization_generates_concrete_abstract_output_and_unreachable_non_root_objects() {
+        let file = ResolverFile::new();
+        let sdl = "interface Previewable { title: String! } type Draft implements Previewable { title: String! } type Unwired { label: String! } type Query { preview: Previewable }";
+        file.synchronize(sdl).unwrap();
+        let src = file.read();
+        assert!(
+            src.contains("Option<crate::generated::types::Previewable>"),
+            "{src}"
+        );
+        assert!(!src.contains("Previewable<"), "{src}");
+        assert!(src.contains("pub struct Draft"), "{src}");
+        assert!(src.contains("pub title: String"), "{src}");
+        assert!(src.contains("pub struct Unwired"), "{src}");
+        assert!(src.contains("pub label: String"), "{src}");
+    }
+
+    #[test]
+    fn stored_to_resolver_removing_last_field_without_trailing_comma_and_adding_stored_field() {
+        let file = ResolverFile::new();
+        fs::write(
+            &file.path,
+            "pub struct Query;\npub struct Operator { pub codename: String }\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n",
+        )
+        .unwrap();
+        file.synchronize("type Operator { codename(upper: Boolean): String! rank: Int! } type Query { ping: String! }")
+            .unwrap();
+        let updated = file.read();
+        assert!(!updated.contains("pub codename:"), "{updated}");
+        assert!(updated.contains("pub rank: i32,"), "{updated}");
+        assert!(updated.contains("fields::Operator::codename"), "{updated}");
+    }
+
+    #[test]
+    fn synchronization_preserves_aliased_stored_wrapper_import() {
+        let file = ResolverFile::new();
+        fs::write(
+            &file.path,
+            "use necrassrs::Stored as S;\npub struct Query;\npub struct Operator {\n    pub id: S<necrassrs::Id>,\n}\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n",
+        )
+        .unwrap();
+        file.synchronize("type Operator { id: ID } type Query { ping: String! }")
+            .unwrap();
+        let updated = file.read();
+        assert!(
+            updated.contains("pub id: S<Option<necrassrs::Id>>,"),
+            "{updated}"
+        );
+    }
+
+    #[test]
+    fn upgrading_legacy_copy_unit_struct_removes_generated_copy_derive() {
+        let file = ResolverFile::new();
+        fs::write(
+            &file.path,
+            "pub struct Query;\n#[allow(non_camel_case_types)]\n#[derive(Clone, Copy)]\npub struct Operator;\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n",
+        )
+        .unwrap();
+        file.synchronize("type Operator { name: String! } type Query { ping: String! }")
+            .unwrap();
+        let updated = file.read();
+        assert!(updated.contains("pub name: String,"), "{updated}");
+        assert!(
+            !updated.contains("Copy"),
+            "legacy Copy derive must be removed: {updated}"
+        );
     }
 }

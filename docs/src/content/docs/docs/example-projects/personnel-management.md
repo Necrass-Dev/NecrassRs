@@ -84,17 +84,23 @@ Run the build:
 cargo build
 ```
 
-The old scalar resolver is removed and `src/resolvers.rs` receives an
-application-owned `Operator` representation and field-level resolver stubs.
+The old scalar resolver is removed and `src/resolvers.rs` receives a synchronized
+`Operator` struct with stored `id` and `codename` fields, plus a single
+`Query.operator` resolver stub. Because `Operator.id` and `Operator.codename`
+take no arguments and return scalars, NecrassRs resolves them directly from the
+parent struct without generating pass-through field resolvers.
 
-Replace the generated unit struct with an identifier-bearing representation and
-add the small in-memory data set:
+Add an application-owned `key` field to `Operator` for later resolvers that need
+the internal record key, and add the small in-memory data set (keep values read
+by other resolvers in application-owned fields rather than stored fields, since
+stored fields may hold `Stored::Unselected` or a placeholder when unselected):
 
-```rust ins={3-26}
-#[allow(non_camel_case_types)]
-#[derive(Clone, Copy)]
+```rust ins={3,7-28}
+#[allow(non_camel_case_types, non_snake_case)]
 pub struct Operator {
-    id: &'static str,
+    key: &'static str,
+    pub id: necrassrs::Id,
+    pub codename: String,
 }
 
 const OPERATOR_IDS: [&str; 4] = [
@@ -115,13 +121,18 @@ fn operator_name(id: &str) -> Option<&'static str> {
 }
 
 fn operator(id: &'static str) -> self::Operator {
-    self::Operator { id }
+    let name = operator_name(id).unwrap_or_default().to_owned();
+    self::Operator {
+        key: id,
+        id: necrassrs::Id::from(id),
+        codename: name,
+    }
 }
 ```
 
-Keep the generated resolver declarations and replace their bodies as follows:
+Keep the generated `Query.operator` resolver declaration and replace its body:
 
-```rust ins={11-14,28,42-44}
+```rust ins={11-14}
 impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::operator, C>
     for self::Query
 {
@@ -138,41 +149,11 @@ impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::operator, C>
             .map(operator))
     }
 }
-
-impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Operator::id, C>
-    for self::Operator
-{
-    type Output = necrassrs::Id;
-
-    async fn resolve(
-        &self,
-        _context: &C,
-        _args: crate::generated::types::Operator::id::Args,
-    ) -> Result<Self::Output, necrassrs::ResolverError> {
-        Ok(necrassrs::Id::from(self.id))
-    }
-}
-
-impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Operator::codename, C>
-    for self::Operator
-{
-    type Output = String;
-
-    async fn resolve(
-        &self,
-        _context: &C,
-        _args: crate::generated::types::Operator::codename::Args,
-    ) -> Result<Self::Output, necrassrs::ResolverError> {
-        operator_name(self.id)
-            .map(str::to_owned)
-            .ok_or_else(|| necrassrs::ResolverError::new("Unknown operator"))
-    }
-}
 ```
 
 :::note[Why `resolve` instead of `operator`?]
-Every supported field uses the same `Resolver<Field, Context>` contract,
-including the scalar fields from the introductory tutorial. Here,
+Every resolver-backed field uses the same `Resolver<Field, Context>` contract,
+including root fields, fields with arguments, and composite fields. Here,
 `fields::Query::operator` identifies the GraphQL field and the associated
 `Output` type connects it to `Option<Operator>`. The method is always named
 `resolve` because the field name lives in the trait parameter. Each field
@@ -213,7 +194,8 @@ The response contains a concrete Object with independently resolved fields:
 ```
 
 No Interface is involved yet. `Query.operator` returns `Operator`, and selection
-of `id` and `codename` invokes the two `Operator` field resolvers.
+of `id` and `codename` reads the two synchronized fields directly from the
+returned `Operator` struct.
 
 ## 2. Generalize personnel with an Interface
 
@@ -240,39 +222,31 @@ type Query {
 After `cargo build`, the new root resolver has this generated output contract:
 
 ```rust
-type Output = Vec<crate::generated::types::Person<self::Operator>>;
+type Output = Vec<crate::generated::types::Person>;
 ```
 
-`Person` is generated as an enum over its possible concrete object types. Add
-helpers that wrap each `Operator` in the corresponding variant:
+`Person` is generated as a concrete enum over its implementing object types,
+and `displayName` is added to `pub struct Operator` automatically. Update
+`operator` to populate `displayName` and add helpers that wrap each `Operator`
+in the `Person` variant:
 
-```rust ins={1-7}
-fn person(id: &'static str) -> crate::generated::types::Person<self::Operator> {
+```rust ins={1-17}
+fn operator(id: &'static str) -> self::Operator {
+    let name = operator_name(id).unwrap_or_default().to_owned();
+    self::Operator {
+        key: id,
+        id: necrassrs::Id::from(id),
+        displayName: name.clone(),
+        codename: name,
+    }
+}
+
+fn person(id: &'static str) -> crate::generated::types::Person {
     crate::generated::types::Person::Operator(operator(id))
 }
 
-fn personnel() -> Vec<crate::generated::types::Person<self::Operator>> {
+fn personnel() -> Vec<crate::generated::types::Person> {
     OPERATOR_IDS.into_iter().map(person).collect()
-}
-```
-
-Implement the new `displayName` field using the same stored identity:
-
-```rust ins={11-13}
-impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Operator::displayName, C>
-    for self::Operator
-{
-    type Output = String;
-
-    async fn resolve(
-        &self,
-        _context: &C,
-        _args: crate::generated::types::Operator::displayName::Args,
-    ) -> Result<Self::Output, necrassrs::ResolverError> {
-        operator_name(self.id)
-            .map(str::to_owned)
-            .ok_or_else(|| necrassrs::ResolverError::new("Unknown operator"))
-    }
 }
 ```
 
@@ -282,7 +256,7 @@ Then implement the generated `Query.personnel` stub:
 impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::personnel, C>
     for self::Query
 {
-    type Output = Vec<crate::generated::types::Person<self::Operator>>;
+    type Output = Vec<crate::generated::types::Person>;
 
     async fn resolve(
         &self,
@@ -395,36 +369,47 @@ type Query {
 }
 ```
 
-Run `cargo build`. NecrassRs creates `Company` and `Faction` unit structures and
-uses a generated enum for abstract results:
+Run `cargo build`. NecrassRs creates `Company` and `Faction` structs with stored
+`id` and `name` fields and uses a concrete generated enum for abstract results:
 
 ```rust
-type Output =
-    Vec<crate::generated::types::Organization<self::Company, self::Faction>>;
+type Output = Vec<crate::generated::types::Organization>;
 ```
 
-Keep the generated unit structures. Replace the bodies for their leaf and
-membership resolvers with the following expressions:
+Add constructors for the two organization values and replace the bodies for
+their two composite membership resolvers (`Company.personnel` and
+`Faction.members`):
+
+```rust
+fn rhodes_island() -> self::Company {
+    self::Company {
+        id: necrassrs::Id::from("rhodes-island"),
+        name: "Rhodes Island".to_owned(),
+    }
+}
+
+fn dublinn() -> self::Faction {
+    self::Faction {
+        id: necrassrs::Id::from("dublinn"),
+        name: "Dublinn".to_owned(),
+    }
+}
+```
 
 | Resolver            | Body                                          |
 | ------------------- | --------------------------------------------- |
-| `Company.id`        | `Ok(necrassrs::Id::from("rhodes-island"))`    |
-| `Company.name`      | `Ok("Rhodes Island".to_owned())`              |
 | `Company.personnel` | `Ok(personnel())`                             |
-| `Faction.id`        | `Ok(necrassrs::Id::from("dublinn"))`          |
-| `Faction.name`      | `Ok("Dublinn".to_owned())`                    |
 | `Faction.members`   | `Ok(vec![person("necrass"), person("reed")])` |
 
 In the generated `Query.organizations` implementation, keep the declaration and
 replace only the `unimplemented!()` body. The completed resolver selects the
 concrete variants explicitly:
 
-```rust ins={12-15}
+```rust ins={11-14}
 impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::organizations, C>
     for self::Query
 {
-    type Output =
-        Vec<crate::generated::types::Organization<self::Company, self::Faction>>;
+    type Output = Vec<crate::generated::types::Organization>;
 
     async fn resolve(
         &self,
@@ -432,8 +417,8 @@ impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::organizations
         _args: crate::generated::types::Query::organizations::Args,
     ) -> Result<Self::Output, necrassrs::ResolverError> {
         Ok(vec![
-            crate::generated::types::Organization::Company(self::Company),
-            crate::generated::types::Organization::Faction(self::Faction),
+            crate::generated::types::Organization::Company(rhodes_island()),
+            crate::generated::types::Organization::Faction(dublinn()),
         ])
     }
 }
@@ -443,23 +428,21 @@ Do the same for the generated `Operator.affiliation` implementation. The field
 uses the same generated enum. This tutorial associates the Necrass record with
 Dublinn and the other records with Rhodes Island:
 
-```rust ins={13-21}
+```rust ins={11-19}
 impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Operator::affiliation, C>
     for self::Operator
 {
-    type Output = Option<
-        crate::generated::types::Organization<self::Company, self::Faction>,
-    >;
+    type Output = Option<crate::generated::types::Organization>;
 
     async fn resolve(
         &self,
         _context: &C,
         _args: crate::generated::types::Operator::affiliation::Args,
     ) -> Result<Self::Output, necrassrs::ResolverError> {
-        let organization = match self.id {
-            "necrass" => crate::generated::types::Organization::Faction(self::Faction),
+        let organization = match self.key {
+            "necrass" => crate::generated::types::Organization::Faction(dublinn()),
             "reed" | "reed-the-flame-shadow" | "amiya" => {
-                crate::generated::types::Organization::Company(self::Company)
+                crate::generated::types::Organization::Company(rhodes_island())
             }
             _ => return Err(necrassrs::ResolverError::new("Unknown operator")),
         };
@@ -548,14 +531,13 @@ type Operator implements Person {
 }
 ```
 
-After `cargo build`, replace the generated `PersonRelationship` unit
-structure with:
+After `cargo build`, `PersonRelationship` already has its stored `kind` field.
+Add an application-owned `person_id` field for `PersonRelationship.person`:
 
-```rust ins={3-6}
-#[allow(non_camel_case_types)]
-#[derive(Clone, Copy)]
+```rust ins={4}
+#[allow(non_camel_case_types, non_snake_case)]
 pub struct PersonRelationship {
-    kind: &'static str,
+    pub kind: crate::generated::types::RelationshipKind,
     person_id: &'static str,
 }
 ```
@@ -579,33 +561,34 @@ impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Operator::relationsh
         _context: &C,
         _args: crate::generated::types::Operator::relationships::Args,
     ) -> Result<Self::Output, necrassrs::ResolverError> {
-        let relationships = match self.id {
+        use crate::generated::types::RelationshipKind;
+        let relationships = match self.key {
             "necrass" => vec![PersonRelationship {
-                kind: "SIBLING",
+                kind: RelationshipKind::SIBLING,
                 person_id: "reed",
             }],
             "reed" => vec![
                 PersonRelationship {
-                    kind: "SIBLING",
+                    kind: RelationshipKind::SIBLING,
                     person_id: "necrass",
                 },
                 PersonRelationship {
-                    kind: "ALTERNATE_FORM",
+                    kind: RelationshipKind::ALTERNATE_FORM,
                     person_id: "reed-the-flame-shadow",
                 },
             ],
             "reed-the-flame-shadow" => vec![
                 PersonRelationship {
-                    kind: "ALTERNATE_FORM",
+                    kind: RelationshipKind::ALTERNATE_FORM,
                     person_id: "reed",
                 },
                 PersonRelationship {
-                    kind: "COOPERATES_WITH",
+                    kind: RelationshipKind::COOPERATES_WITH,
                     person_id: "amiya",
                 },
             ],
             "amiya" => vec![PersonRelationship {
-                kind: "COOPERATES_WITH",
+                kind: RelationshipKind::COOPERATES_WITH,
                 person_id: "reed-the-flame-shadow",
             }],
             _ => return Err(necrassrs::ResolverError::new("Unknown operator")),
@@ -616,40 +599,13 @@ impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Operator::relationsh
 }
 ```
 
-Map the stored relationship name to the generated GraphQL enum:
-
-```rust ins={11-20}
-impl<C: Sync> necrassrs::Resolver<crate::generated::fields::PersonRelationship::kind, C>
-    for self::PersonRelationship
-{
-    type Output = crate::generated::types::RelationshipKind;
-
-    async fn resolve(
-        &self,
-        _context: &C,
-        _args: crate::generated::types::PersonRelationship::kind::Args,
-    ) -> Result<Self::Output, necrassrs::ResolverError> {
-        match self.kind {
-            "SIBLING" => Ok(crate::generated::types::RelationshipKind::SIBLING),
-            "ALTERNATE_FORM" => {
-                Ok(crate::generated::types::RelationshipKind::ALTERNATE_FORM)
-            }
-            "COOPERATES_WITH" => {
-                Ok(crate::generated::types::RelationshipKind::COOPERATES_WITH)
-            }
-            _ => Err(necrassrs::ResolverError::new("Unknown relationship")),
-        }
-    }
-}
-```
-
 Return the related person through the `Person` Interface:
 
 ```rust ins={11}
 impl<C: Sync> necrassrs::Resolver<crate::generated::fields::PersonRelationship::person, C>
     for self::PersonRelationship
 {
-    type Output = crate::generated::types::Person<self::Operator>;
+    type Output = crate::generated::types::Person;
 
     async fn resolve(
         &self,
@@ -705,23 +661,19 @@ type Query {
 }
 ```
 
-Run `cargo build`. The generated result contract lists every Union member:
+Run `cargo build`. The generated result contract uses the concrete Union enum:
 
 ```rust
-type Output = Vec<
-    crate::generated::types::SearchResult<self::Operator, self::Company, self::Faction>,
->;
+type Output = Vec<crate::generated::types::SearchResult>;
 ```
 
 Implement a small case-insensitive search:
 
-```rust ins={13-36}
+```rust ins={11-34}
 impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::search, C>
     for self::Query
 {
-    type Output = Vec<
-        crate::generated::types::SearchResult<self::Operator, self::Company, self::Faction>,
-    >;
+    type Output = Vec<crate::generated::types::SearchResult>;
 
     async fn resolve(
         &self,
@@ -742,12 +694,12 @@ impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::search, C>
 
         if "rhodes island".contains(text.as_str()) {
             results.push(crate::generated::types::SearchResult::Company(
-                self::Company,
+                rhodes_island(),
             ));
         }
         if "dublinn".contains(text.as_str()) {
             results.push(crate::generated::types::SearchResult::Faction(
-                self::Faction,
+                dublinn(),
             ));
         }
 
@@ -817,19 +769,18 @@ type Operator implements Person {
 }
 ```
 
-Run `cargo build`, then replace the generated file representation and define the
-request Context:
+Run `cargo build`. `PersonnelFile` already has stored `title` and `content`
+fields with no leaf resolvers. Define the request Context alongside it:
 
-```rust ins={1-3,7-10}
+```rust ins={1-3}
 pub struct RequestContext {
     pub can_read_confidential: bool,
 }
 
-#[allow(non_camel_case_types)]
-#[derive(Clone, Copy)]
+#[allow(non_camel_case_types, non_snake_case)]
 pub struct PersonnelFile {
-    title: &'static str,
-    content: &'static str,
+    pub title: String,
+    pub content: String,
 }
 ```
 
@@ -866,16 +817,14 @@ impl necrassrs::Resolver<crate::generated::fields::Operator::files, RequestConte
         }
 
         Ok(Some(vec![self::PersonnelFile {
-            title: "Personnel summary",
-            content: operator_name(self.id)
+            title: "Personnel summary".to_owned(),
+            content: operator_name(self.key)
+                .map(str::to_owned)
                 .ok_or_else(|| necrassrs::ResolverError::new("Unknown operator"))?,
         }]))
     }
 }
 ```
-
-Complete the two generated leaf resolvers with `Ok(self.title.to_owned())` and
-`Ok(self.content.to_owned())` respectively.
 
 With confidential access disabled, run:
 
@@ -991,13 +940,14 @@ cargo run --locked
 The completed application demonstrates the distinction between the three
 composite result contracts:
 
-| SDL result     | Resolver output                                   |
-| -------------- | ------------------------------------------------- |
-| `Operator`     | `Operator` or `Option<Operator>`                  |
-| `Person`       | `types::Person<Operator>`                         |
-| `Organization` | `types::Organization<Company, Faction>`           |
-| `SearchResult` | `types::SearchResult<Operator, Company, Faction>` |
+| SDL result     | Resolver output                  |
+| -------------- | -------------------------------- |
+| `Operator`     | `Operator` or `Option<Operator>` |
+| `Person`       | `types::Person`                  |
+| `Organization` | `types::Organization`            |
+| `SearchResult` | `types::SearchResult`            |
 
 An Object value is returned directly. Interface and Union values use generated
-enums to state which concrete Object is present. The same Object field resolvers
-then complete the client's nested selection.
+enums to state which concrete Object is present. Stored leaf fields complete
+directly from the parent struct, while composite and argument-bearing fields
+invoke their Object field resolvers.

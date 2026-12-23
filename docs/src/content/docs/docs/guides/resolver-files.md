@@ -62,6 +62,46 @@ mixture of them. Adjust `super::` paths as you would in any Rust module. New
 resolver stubs are still appended to `src/resolvers.rs`; move them into your
 chosen module after generation.
 
+## Parent structs and stored fields
+
+Synchronization declares one Rust struct per non-root Object type declared in
+SDL, using its mapped Rust name under `crate::resolvers`. Fields of a non-root
+Object that take no arguments and return a scalar or enum (including nullable
+and list wrappers) are **stored fields** and are synchronized as struct fields
+instead of `Resolver` implementations. Fields with arguments, fields returning
+an Object, Interface, or Union, and all fields on root operation types remain
+field-level `Resolver` (or `Subscriber`) implementations.
+
+```rust
+#[allow(non_camel_case_types, non_snake_case)]
+pub struct Operator {
+    pub id: necrassrs::Stored<necrassrs::Id>,
+    pub codename: String,
+    internal_id: i64,
+}
+```
+
+- Stored fields are generated with their plain mapped type `T` and `pub`
+  visibility. They must remain visible to the generated dispatcher, at least
+  `pub(crate)` (private or module-restricted stored fields stop the build before
+  writing).
+- You may wrap any stored field type in `necrassrs::Stored<T>` for fallible or
+  selection-gated values; synchronization preserves that wrapper while updating
+  the inner `T`.
+- Struct fields whose names do not match a current SDL field are
+  application-owned and preserved across synchronization, including their
+  attributes and doc comments. Values that other resolvers read from `&self`
+  must live in application-owned fields, not stored fields, because a stored
+  field may hold `Stored::Unselected` or a placeholder when the request does not
+  select it.
+- An application-owned struct field whose mapped name collides with a
+  resolver-backed SDL field stops synchronization before writing.
+- You may move a parent struct into a reachable submodule (for example,
+  `src/resolvers/operator.rs`) and re-export it explicitly from `src/resolvers.rs`
+  with `pub use self::operator::Operator;`. Synchronization follows explicit
+  re-export chains and updates the struct in place; glob, aliased, external, or
+  non-struct re-exports are rejected before writing.
+
 ## Custom scalar modules
 
 Custom scalars are application-owned types, so their editable implementations
@@ -125,6 +165,16 @@ a field is deleted or renamed, NecrassRs removes its old resolver only when it i
 an untouched generated stub whose body is exactly `::core::unimplemented!()`.
 Otherwise, the build stops before writing any resolver files. Remove or migrate
 the implementation yourself, then build again.
+
+When a field transitions from stored to resolver-backed, synchronization removes
+the crate-visible stored struct field and generates a new `::core::unimplemented!()`
+resolver stub so existing struct literals fail to compile. When a field
+transitions from resolver-backed to stored, an untouched generated stub is
+removed and replaced by the struct field, while an application-owned resolver
+stops the build before writing with a diagnostic naming each stale resolver and
+the struct field that replaces it. When an SDL stored field is removed from the
+schema altogether, its struct field is left in place as an application-owned
+field rather than deleted automatically.
 
 When an SDL argument is removed, synchronization also stops if the retained body
 directly reads that argument, such as `args.name`. Uses hidden inside macro input

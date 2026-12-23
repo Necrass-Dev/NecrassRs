@@ -91,6 +91,15 @@ completion, including descendant fields. It is not resolver-body-only time.
 Nested durations overlap, and concurrent sibling durations can overlap; adding
 all field durations does not give request wall-clock duration.
 
+Stored fields on non-root Objects follow the same field span policy. Because
+every stored field has a scalar or enum named type, it produces no field span by
+default and one span per execution when `trace_scalars` is `true`, with no
+stored-field-specific span attribute. That span covers only reading and
+completing the stored value; the cost of computing the value (such as a
+database query) appears in the span of the resolver that produced the parent
+struct. Instrument that computation inside the parent resolver if you need its
+duration separately.
+
 ## Errors and cancellation
 
 Operation status is determined from the GraphQL result, independently of HTTP
@@ -109,6 +118,10 @@ on the nearest enclosing NecrassRs execution span. Field error events include
 the response path and an `error.type` category: `necrassrs.argument_error`,
 `necrassrs.resolver_error`, or `necrassrs.result_error`. Multiple execution errors
 retain the common operation-level `necrassrs.execution_error` classification.
+For stored fields, `Stored::Error` records `necrassrs.resolver_error` and reading
+`Stored::Unselected` for a selected field records `necrassrs.result_error`; each
+event attaches to the stored field's span when `trace_scalars` is `true` and to
+the nearest enclosing execution span otherwise.
 
 Dropping unfinished execution or a subscription records
 `necrassrs.cancelled=true` on the operation and closes its spans. Cancellation

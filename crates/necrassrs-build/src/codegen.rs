@@ -181,6 +181,7 @@ fn boxed_input_fields(
 
 fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, CodegenError> {
     let boxed_fields = boxed_input_fields(schema);
+    let root_types = root_type_names(schema);
     let mut named_types = Vec::new();
     let mut object_modules = Vec::new();
 
@@ -211,6 +212,15 @@ fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Codege
         ) {
             let members = abstract_member_names(schema, type_name)
                 .expect("abstract output type must have concrete members");
+            if let Some(root_member) = members.iter().find(|member| root_types.contains(member)) {
+                return Err(CodegenError::new(
+                    format!(
+                        "Root object type '{root_member}' cannot be a member of abstract type '{type_name}'",
+                    ),
+                    schema,
+                    type_name.location(),
+                ));
+            }
             named_types.push(generate_abstract_output_enum(type_name.as_str(), &members));
             continue;
         }
@@ -440,8 +450,16 @@ fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Codege
         let mut field_modules = Vec::new();
 
         for (field_name, field) in &object.fields {
+            if is_stored_field(schema, type_name.as_str(), field, &root_types) {
+                continue;
+            }
             let field_name = field_name.as_str();
             let field_ident = format_ident!("r#{}", rust_name(field_name));
+            let mapped_argument_names = field
+                .arguments
+                .iter()
+                .map(|argument| rust_name(argument.name.as_str()))
+                .collect::<Vec<_>>();
             let (argument_names, argument_types) = field
                 .arguments
                 .iter()
@@ -469,13 +487,31 @@ fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Codege
                 })
                 .collect::<Result<(Vec<_>, Vec<_>), CodegenError>>()?;
 
-            field_modules.push(quote! {
-                pub mod #field_ident {
-                    pub struct Args {
-                        #(pub #argument_names: #argument_types,)*
+            if composite_output_name(schema, &field.ty).is_some() {
+                let selection_field = selection_field_ident(&mapped_argument_names);
+                field_modules.push(quote! {
+                    pub mod #field_ident {
+                        pub struct Args {
+                            #(pub #argument_names: #argument_types,)*
+                            pub(in super::super::super) #selection_field: ::necrassrs::Selection,
+                        }
+
+                        impl Args {
+                            pub fn selection(&self) -> &::necrassrs::Selection {
+                                &self.#selection_field
+                            }
+                        }
                     }
-                }
-            });
+                });
+            } else {
+                field_modules.push(quote! {
+                    pub mod #field_ident {
+                        pub struct Args {
+                            #(pub #argument_names: #argument_types,)*
+                        }
+                    }
+                });
+            }
         }
 
         object_modules.push(quote! {
@@ -495,6 +531,7 @@ fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Codege
 }
 
 fn generate_fields(schema: &Valid<Schema>) -> impl quote::ToTokens {
+    let root_types = root_type_names(schema);
     let object_modules = schema
         .types
         .iter()
@@ -507,20 +544,35 @@ fn generate_fields(schema: &Valid<Schema>) -> impl quote::ToTokens {
                 return None;
             };
 
+            let graphql_type_name = type_name.as_str();
             let object_name = format_ident!("r#{}", rust_name(type_name.as_str()));
             let fields = object
                 .fields
-                .keys()
-                .map(|field_name| {
-                    let field_name = format_ident!("r#{}", rust_name(field_name.as_str()));
+                .iter()
+                .map(|(field_name, field)| {
+                    let graphql_field_name = field_name.as_str();
+                    let field_ident = format_ident!("r#{}", rust_name(graphql_field_name));
+                    let field_impl =
+                        if is_stored_field(schema, graphql_type_name, field, &root_types) {
+                            quote! {}
+                        } else {
+                            quote! {
+                                impl ::necrassrs::Field for #field_ident {
+                                    type Args =
+                                        super::super::types::#object_name::#field_ident::Args;
+                                }
+                            }
+                        };
 
                     quote! {
-                        pub struct #field_name;
+                        pub struct #field_ident;
 
-                        impl ::necrassrs::Field for #field_name {
-                            type Args =
-                                super::super::types::#object_name::#field_name::Args;
+                        impl ::necrassrs::FieldMarker for #field_ident {
+                            const PARENT_TYPE: &'static str = #graphql_type_name;
+                            const NAME: &'static str = #graphql_field_name;
                         }
+
+                        #field_impl
                     }
                 })
                 .collect::<Vec<_>>();
@@ -593,8 +645,59 @@ pub(crate) fn composite_output_name<'a>(schema: &Schema, ty: &'a Type) -> Option
     .then_some(name)
 }
 
-fn object_type_ident(type_name: &str) -> proc_macro2::Ident {
-    format_ident!("{}ObjectType", rust_name(type_name))
+pub(crate) fn root_type_names(schema: &Schema) -> Vec<&str> {
+    schema
+        .schema_definition
+        .query
+        .as_ref()
+        .into_iter()
+        .chain(schema.schema_definition.mutation.as_ref())
+        .chain(schema.schema_definition.subscription.as_ref())
+        .map(|name| name.as_str())
+        .collect()
+}
+
+pub(crate) fn is_stored_field(
+    schema: &Schema,
+    parent_type: &str,
+    field: &reed_compiler::ast::FieldDefinition,
+    root_types: &[&str],
+) -> bool {
+    !root_types.contains(&parent_type)
+        && field.arguments.is_empty()
+        && matches!(
+            schema.types.get(field.ty.inner_named_type()),
+            Some(ExtendedType::Scalar(_) | ExtendedType::Enum(_))
+        )
+}
+
+pub(crate) fn non_root_object_names(schema: &Schema, root_types: &[&str]) -> Vec<String> {
+    schema
+        .types
+        .iter()
+        .filter_map(|(name, definition)| {
+            let ExtendedType::Object(_) = definition else {
+                return None;
+            };
+            if name.as_str().starts_with("__") || root_types.contains(&name.as_str()) {
+                return None;
+            }
+            Some(name.as_str().to_owned())
+        })
+        .collect()
+}
+
+fn selection_field_ident(mapped_argument_names: &[String]) -> proc_macro2::Ident {
+    let mut candidate = String::from("_selection");
+    while mapped_argument_names.iter().any(|name| name == &candidate) {
+        candidate.push('_');
+    }
+    format_ident!("{candidate}")
+}
+
+fn object_struct_type(type_name: &str) -> TokenStream {
+    let name = format_ident!("r#{}", rust_name(type_name));
+    quote! { crate::resolvers::#name }
 }
 
 fn object_variant_ident(type_name: &str) -> proc_macro2::Ident {
@@ -635,71 +738,24 @@ pub(crate) fn abstract_member_names<'a>(
 
 fn generate_abstract_output_enum(type_name: &str, members: &[&str]) -> TokenStream {
     let name = format_ident!("r#{}", rust_name(type_name));
-    let (member_types, variants): (Vec<_>, Vec<_>) = members
+    let variants: Vec<_> = members
         .iter()
         .map(|member| {
-            let member_type = object_type_ident(member);
+            let member_type = object_struct_type(member);
             let variant = object_variant_ident(member);
-            (member_type.clone(), quote! { #variant(#member_type) })
+            quote! { #variant(#member_type) }
         })
-        .unzip();
+        .collect();
 
-    if member_types.is_empty() {
+    if variants.is_empty() {
         quote! { pub enum #name {} }
     } else {
         quote! {
-            pub enum #name<#(#member_types),*> {
+            pub enum #name {
                 #(#variants,)*
             }
         }
     }
-}
-
-pub(crate) fn reachable_object_names(schema: &Schema, root_types: &[&str]) -> Vec<String> {
-    let mut pending = root_types
-        .iter()
-        .map(|name| (*name).to_owned())
-        .collect::<Vec<_>>();
-    let mut reachable = std::collections::HashSet::new();
-
-    while let Some(parent_name) = pending.pop() {
-        let Some(parent) = schema.get_object(&parent_name) else {
-            continue;
-        };
-
-        for field in parent.fields.values() {
-            let Some(name) = composite_output_name(schema, &field.ty) else {
-                continue;
-            };
-
-            match schema.types.get(name) {
-                Some(ExtendedType::Object(_)) => {
-                    let name = name.as_str();
-                    if !root_types.contains(&name) && reachable.insert(name.to_owned()) {
-                        pending.push(name.to_owned());
-                    }
-                }
-                Some(ExtendedType::Interface(_) | ExtendedType::Union(_)) => {
-                    for member in abstract_member_names(schema, name)
-                        .expect("abstract output type must have concrete members")
-                    {
-                        if !root_types.contains(&member) && reachable.insert(member.to_owned()) {
-                            pending.push(member.to_owned());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    schema
-        .types
-        .keys()
-        .map(NamedType::as_str)
-        .filter(|name| reachable.contains(*name))
-        .map(str::to_owned)
-        .collect()
 }
 
 fn named_composite_output_type(
@@ -709,20 +765,14 @@ fn named_composite_output_type(
 ) -> Option<TokenStream> {
     match schema.types.get(name)? {
         ExtendedType::Object(_) if !root_types.contains(&name.as_str()) => {
-            let object_type = object_type_ident(name.as_str());
-            Some(quote! { #object_type })
+            Some(object_struct_type(name.as_str()))
         }
         ExtendedType::Interface(_) | ExtendedType::Union(_) => {
             let output_name = format_ident!("r#{}", rust_name(name.as_str()));
-            let members = abstract_member_names(schema, name)?
+            let valid = abstract_member_names(schema, name)?
                 .into_iter()
-                .map(|member| (!root_types.contains(&member)).then(|| object_type_ident(member)))
-                .collect::<Option<Vec<_>>>()?;
-            if members.is_empty() {
-                Some(quote! { super::types::#output_name })
-            } else {
-                Some(quote! { super::types::#output_name<#(#members),*> })
-            }
+                .all(|member| !root_types.contains(&member));
+            valid.then(|| quote! { super::types::#output_name })
         }
         _ => None,
     }
@@ -751,14 +801,13 @@ fn named_composite_output_value(
     name: &NamedType,
     value: &TokenStream,
     root_types: &[&str],
-    object_types: &[proc_macro2::Ident],
 ) -> Option<TokenStream> {
     match schema.types.get(name)? {
         ExtendedType::Object(_) if !root_types.contains(&name.as_str()) => {
             let variant = object_variant_ident(name.as_str());
             Some(quote! {
                 ::necrassrs::ResolvedValue::Object(Box::new(
-                    ObjectValue::<#(#object_types),*>::#variant(#value)
+                    ObjectValue::#variant(#value)
                 ))
             })
         }
@@ -774,7 +823,7 @@ fn named_composite_output_value(
                     Some(quote! {
                         super::types::#abstract_name::#variant(value) =>
                             ::necrassrs::ResolvedValue::Object(Box::new(
-                                ObjectValue::<#(#object_types),*>::#variant(value)
+                                ObjectValue::#variant(value)
                             ))
                     })
                 })
@@ -794,20 +843,11 @@ fn composite_output_value(
     ty: &Type,
     value: &TokenStream,
     root_types: &[&str],
-    object_types: &[proc_macro2::Ident],
 ) -> Option<TokenStream> {
     match ty {
-        Type::NonNullNamed(name) => {
-            named_composite_output_value(schema, name, value, root_types, object_types)
-        }
+        Type::NonNullNamed(name) => named_composite_output_value(schema, name, value, root_types),
         Type::Named(name) => {
-            let output = named_composite_output_value(
-                schema,
-                name,
-                &quote! { value },
-                root_types,
-                object_types,
-            )?;
+            let output = named_composite_output_value(schema, name, &quote! { value }, root_types)?;
             Some(quote! {
                 match #value {
                     None => ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
@@ -816,8 +856,7 @@ fn composite_output_value(
             })
         }
         Type::NonNullList(item) => {
-            let item =
-                composite_output_value(schema, item, &quote! { item }, root_types, object_types)?;
+            let item = composite_output_value(schema, item, &quote! { item }, root_types)?;
             Some(quote! {
                 {
                     let mut items = ::std::vec::Vec::new();
@@ -829,8 +868,7 @@ fn composite_output_value(
             })
         }
         Type::List(item) => {
-            let item =
-                composite_output_value(schema, item, &quote! { item }, root_types, object_types)?;
+            let item = composite_output_value(schema, item, &quote! { item }, root_types)?;
             Some(quote! {
                 match #value {
                     None => ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
@@ -850,15 +888,15 @@ fn composite_output_value(
 fn generate_object_dispatcher(
     schema: &Valid<Schema>,
     root_types: &[&str],
-) -> Result<(TokenStream, Vec<TokenStream>, Vec<proc_macro2::Ident>), CodegenError> {
-    let object_names = reachable_object_names(schema, root_types);
+) -> Result<(TokenStream, Vec<TokenStream>), CodegenError> {
+    let object_names = non_root_object_names(schema, root_types);
     let object_types = object_names
         .iter()
-        .map(|name| object_type_ident(name))
+        .map(|name| object_struct_type(name))
         .collect::<Vec<_>>();
 
     if object_names.is_empty() {
-        return Ok((quote! {}, Vec::new(), object_types));
+        return Ok((quote! {}, Vec::new()));
     }
 
     let mut bounds = object_types
@@ -874,7 +912,7 @@ fn generate_object_dispatcher(
     for (graphql_type_name, rust_type) in object_names.iter().zip(&object_types) {
         let object = schema
             .get_object(graphql_type_name)
-            .expect("reachable Object type must exist");
+            .expect("non-root Object type must exist");
         let object_name = format_ident!("r#{}", rust_name(graphql_type_name));
         let variant = object_variant_ident(graphql_type_name);
 
@@ -882,7 +920,51 @@ fn generate_object_dispatcher(
             let graphql_field_name = field_name.as_str();
             let field_name = format_ident!("r#{}", rust_name(graphql_field_name));
             let field_type = quote! { super::fields::#object_name::#field_name };
-            let arguments = field
+            let coordinate = format!("{graphql_type_name}.{graphql_field_name}");
+            if is_stored_field(schema, graphql_type_name, field, root_types) {
+                let stored_type = resolver_return_type(
+                    schema,
+                    graphql_type_name,
+                    graphql_field_name,
+                    &field.ty,
+                    &quote! { super::types },
+                )?;
+                let conversion = output_value_ref(
+                    schema,
+                    &field.ty,
+                    &quote! { value },
+                    &coordinate,
+                    &quote! { super::types },
+                )
+                .ok_or_else(|| {
+                    CodegenError::new(
+                        format!("Unsupported result type at {coordinate}: {}", field.ty),
+                        schema,
+                        field.ty.inner_named_type().location(),
+                    )
+                })?;
+                branches.push(quote! {
+                    (ObjectValue::#variant(object), #graphql_field_name) => {
+                        match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
+                            ::necrassrs::StoredValueRef::Value(value) => Ok(#conversion),
+                            ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
+                            ::necrassrs::StoredValueRef::Unselected => Ok(
+                                ::necrassrs::unselected_stored_field_error(
+                                    #graphql_type_name,
+                                    #graphql_field_name,
+                                ),
+                            ),
+                        }
+                    }
+                });
+                continue;
+            }
+            let mapped_argument_names = field
+                .arguments
+                .iter()
+                .map(|argument| rust_name(argument.name.as_str()))
+                .collect::<Vec<_>>();
+            let mut arguments = field
                 .arguments
                 .iter()
                 .map(|argument| {
@@ -907,17 +989,15 @@ fn generate_object_dispatcher(
                     Ok(quote! { #member: #value, })
                 })
                 .collect::<Result<Vec<_>, CodegenError>>()?;
-            let coordinate = format!("{graphql_type_name}.{graphql_field_name}");
+            if composite_output_name(schema, &field.ty).is_some() {
+                let selection_field = selection_field_ident(&mapped_argument_names);
+                arguments.push(quote! { #selection_field: _selection.clone(), });
+            }
             let (return_type, conversion) =
                 if let Some(return_type) = composite_output_type(schema, &field.ty, root_types) {
-                    let conversion = composite_output_value(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        root_types,
-                        &object_types,
-                    )
-                    .expect("Object output type and conversion must agree");
+                    let conversion =
+                        composite_output_value(schema, &field.ty, &quote! { value }, root_types)
+                            .expect("Object output type and conversion must agree");
                     (return_type, conversion)
                 } else {
                     let return_type = resolver_return_type(
@@ -954,7 +1034,7 @@ fn generate_object_dispatcher(
                     };
                     let value = <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
                         object,
-                        context,
+                        _context,
                         args,
                     )
                     .await?;
@@ -974,12 +1054,12 @@ fn generate_object_dispatcher(
     });
     let generated = quote! {
         #[allow(dead_code, non_camel_case_types)]
-        enum ObjectValue<#(#object_types),*> {
+        enum ObjectValue {
             #(#variants,)*
         }
 
-        impl<C, #(#object_types),*> ::necrassrs::ResolvedObject<C>
-            for ObjectValue<#(#object_types),*>
+        impl<C> ::necrassrs::ResolvedObject<C>
+            for ObjectValue
         where
             C: ::core::marker::Sync,
             #(#bounds,)*
@@ -1029,6 +1109,33 @@ fn generate_object_dispatcher(
                 > + ::core::marker::Send + 'a,
             >> {
                 Box::pin(async move {
+                    let selection = ::necrassrs::Selection::empty();
+                    self.resolve_with_selection(
+                        context,
+                        coordinate,
+                        _arguments,
+                        _argument_literals,
+                        &selection,
+                    ).await
+                })
+            }
+
+            fn resolve_with_selection<'a>(
+                &'a self,
+                _context: &'a C,
+                coordinate: ::necrassrs::FieldCoordinate<'a>,
+                _arguments: &'a ::necrassrs::JsonMap,
+                _argument_literals: &'a ::necrassrs::ScalarLiteralMap,
+                _selection: &'a ::necrassrs::Selection,
+            ) -> ::core::pin::Pin<Box<
+                dyn ::core::future::Future<
+                    Output = ::core::result::Result<
+                        ::necrassrs::ResolvedValue<C>,
+                        ::necrassrs::ResolverError,
+                    >,
+                > + ::core::marker::Send + 'a,
+            >> {
+                Box::pin(async move {
                     match (self, coordinate.field) {
                         #(#branches,)*
                         _ => Err(::necrassrs::ResolverError::new(::std::format!(
@@ -1042,7 +1149,7 @@ fn generate_object_dispatcher(
         }
     };
 
-    Ok((generated, bounds, object_types))
+    Ok((generated, bounds))
 }
 
 fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, CodegenError> {
@@ -1083,8 +1190,7 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
         .iter()
         .map(|(root, _, _)| root.name.as_str())
         .collect::<Vec<_>>();
-    let (object_dispatcher, object_bounds, object_types) =
-        generate_object_dispatcher(schema, &root_types)?;
+    let (object_dispatcher, object_bounds) = generate_object_dispatcher(schema, &root_types)?;
     let mut branches = Vec::new();
     let mut source_branches = Vec::new();
     let mut dispatcher_bounds = object_bounds;
@@ -1100,7 +1206,12 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
             let field_name = field_name.as_str();
             let method_name = format_ident!("r#{}", rust_name(field_name));
             let field_type = quote! { super::fields::#object_name::#method_name };
-            let arguments = field
+            let mapped_argument_names = field
+                .arguments
+                .iter()
+                .map(|argument| rust_name(argument.name.as_str()))
+                .collect::<Vec<_>>();
+            let mut arguments = field
                 .arguments
                 .iter()
                 .map(|argument| {
@@ -1127,18 +1238,17 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
                     })
                 })
                 .collect::<Result<Vec<_>, CodegenError>>()?;
+            if composite_output_name(schema, &field.ty).is_some() {
+                let selection_field = selection_field_ident(&mapped_argument_names);
+                arguments.push(quote! { #selection_field: _selection.clone(), });
+            }
 
             let coordinate = format!("{type_name}.{field_name}");
             let (return_type, conversion) =
                 if let Some(return_type) = composite_output_type(schema, &field.ty, &root_types) {
-                    let conversion = composite_output_value(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        &root_types,
-                        &object_types,
-                    )
-                    .expect("Object output type and conversion must agree");
+                    let conversion =
+                        composite_output_value(schema, &field.ty, &quote! { value }, &root_types)
+                            .expect("Object output type and conversion must agree");
                     (return_type, conversion)
                 } else {
                     let return_type = resolver_return_type(
@@ -1216,11 +1326,7 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
     let root_sync_bounds = root_generics
         .iter()
         .map(|generic| quote! { #generic: ::core::marker::Sync });
-    let dispatcher_types = root_generics
-        .iter()
-        .copied()
-        .chain(object_types.iter())
-        .collect::<Vec<_>>();
+    let dispatcher_types = root_generics.clone();
     let scalar_variable_branches = schema
         .types
         .iter()
@@ -1289,6 +1395,34 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
                 coordinate: ::necrassrs::FieldCoordinate<'call>,
                 _arguments: &'call ::necrassrs::JsonMap,
                 _argument_literals: &'call ::necrassrs::ScalarLiteralMap,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<
+                    ::necrassrs::SourceStream<'stream, ::necrassrs::ResolvedValue<C>>,
+                    ::necrassrs::ResolverError,
+                >,
+            > + ::core::marker::Send + 'call
+            where
+                'stream: 'call,
+            {
+                async move {
+                    let selection = ::necrassrs::Selection::empty();
+                    self.resolve_event_stream_with_selection(
+                        context,
+                        coordinate,
+                        _arguments,
+                        _argument_literals,
+                        &selection,
+                    ).await
+                }
+            }
+
+            fn resolve_event_stream_with_selection<'stream, 'call>(
+                &'stream self,
+                context: &'stream C,
+                coordinate: ::necrassrs::FieldCoordinate<'call>,
+                _arguments: &'call ::necrassrs::JsonMap,
+                _argument_literals: &'call ::necrassrs::ScalarLiteralMap,
+                _selection: &'call ::necrassrs::Selection,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
                     ::necrassrs::SourceStream<'stream, ::necrassrs::ResolvedValue<C>>,
@@ -1374,6 +1508,27 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
                     coordinate: ::necrassrs::FieldCoordinate<'a>,
                     _arguments: &'a ::necrassrs::JsonMap,
                     _argument_literals: &'a ::necrassrs::ScalarLiteralMap,
+                ) -> ::core::result::Result<
+                    ::necrassrs::ResolvedValue<C>,
+                    ::necrassrs::ResolverError,
+                > {
+                    let selection = ::necrassrs::Selection::empty();
+                    self.resolve_with_selection(
+                        context,
+                        coordinate,
+                        _arguments,
+                        _argument_literals,
+                        &selection,
+                    ).await
+                }
+
+                async fn resolve_with_selection<'a>(
+                    &'a self,
+                    context: &'a C,
+                    coordinate: ::necrassrs::FieldCoordinate<'a>,
+                    _arguments: &'a ::necrassrs::JsonMap,
+                    _argument_literals: &'a ::necrassrs::ScalarLiteralMap,
+                    _selection: &'a ::necrassrs::Selection,
                 ) -> ::core::result::Result<
                     ::necrassrs::ResolvedValue<C>,
                     ::necrassrs::ResolverError,
@@ -1917,6 +2072,133 @@ fn output_list_value(
     types_path: &TokenStream,
 ) -> Option<TokenStream> {
     let converted_item = output_value(schema, item, &quote! { item }, coordinate, types_path)?;
+
+    Some(quote! {
+        {
+            let mut items = ::std::vec::Vec::new();
+
+            for item in #value {
+                items.push(#converted_item);
+            }
+
+            ::necrassrs::ResolvedValue::List(items)
+        }
+    })
+}
+
+fn named_output_value_ref(
+    schema: &Schema,
+    type_name: &NamedType,
+    value: &TokenStream,
+    coordinate: &str,
+    types_path: &TokenStream,
+) -> Option<TokenStream> {
+    match type_name.as_str() {
+        "String" => Some(quote! {
+            ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from((#value).as_str()))
+        }),
+        "Int" | "Boolean" => Some(quote! {
+            ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from(*(#value)))
+        }),
+        "Float" => {
+            let message = format!("Expected a finite Float result at {coordinate}");
+
+            Some(quote! {
+                {
+                    let value: ::core::primitive::f64 = *(#value);
+
+                    if !value.is_finite() {
+                        ::necrassrs::ResolvedValue::Error(::necrassrs::ResolverError::new(#message))
+                    } else {
+                        ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from(value))
+                    }
+                }
+            })
+        }
+        "ID" => Some(quote! {
+            ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from((#value).as_str()))
+        }),
+        _ => match schema.types.get(type_name)? {
+            ExtendedType::Enum(enum_type) => {
+                let enum_name = format_ident!("r#{}", rust_name(type_name.as_str()));
+                let arms = enum_type.values.keys().map(|name| {
+                    let graphql_name = name.as_str();
+                    let variant = format_ident!("r#{}", rust_name(graphql_name));
+
+                    quote! {
+                        #types_path::#enum_name::#variant =>
+                            ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from(#graphql_name)),
+                    }
+                });
+
+                Some(quote! {
+                    match #value {
+                        #(#arms)*
+                    }
+                })
+            }
+            ExtendedType::Scalar(scalar) if !scalar.is_built_in() => {
+                let scalar = custom_scalar_type(type_name);
+
+                Some(quote! {
+                    match <#scalar as ::necrassrs::Scalar>::serialize(#value) {
+                        Ok(value) => ::necrassrs::ResolvedValue::Json(value),
+                        Err(error) => ::necrassrs::ResolvedValue::Error(error),
+                    }
+                })
+            }
+            _ => None,
+        },
+    }
+}
+
+fn output_value_ref(
+    schema: &Schema,
+    ty: &Type,
+    value: &TokenStream,
+    coordinate: &str,
+    types_path: &TokenStream,
+) -> Option<TokenStream> {
+    match ty {
+        Type::NonNullNamed(name) => {
+            named_output_value_ref(schema, name, value, coordinate, types_path)
+        }
+        Type::Named(name) => {
+            let inner =
+                named_output_value_ref(schema, name, &quote! { value }, coordinate, types_path)?;
+
+            Some(quote! {
+                match #value {
+                    None => ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
+                    Some(value) => #inner,
+                }
+            })
+        }
+        Type::NonNullList(item) => {
+            output_list_value_ref(schema, item, value, coordinate, types_path)
+        }
+        Type::List(item) => {
+            let inner =
+                output_list_value_ref(schema, item, &quote! { value }, coordinate, types_path)?;
+
+            Some(quote! {
+                match #value {
+                    None => ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
+                    Some(value) => #inner,
+                }
+            })
+        }
+    }
+}
+
+fn output_list_value_ref(
+    schema: &Schema,
+    item: &Type,
+    value: &TokenStream,
+    coordinate: &str,
+    types_path: &TokenStream,
+) -> Option<TokenStream> {
+    let converted_item = output_value_ref(schema, item, &quote! { item }, coordinate, types_path)?;
 
     Some(quote! {
         {
@@ -3244,15 +3526,23 @@ mod test {
                     current: Counter!
                     fail: Counter!
                 }
-                type Counter { value: Int! }
+                type Counter { value(tag: Int = 0): Int! }
             "#,
             "schema.graphql",
         )
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("mutation generation must succeed");
         let consumer = r##"
+            mod resolvers {
+                pub struct Counter {
+                    pub value: i32,
+                    pub completion: &'static str,
+                }
+            }
+
             use generated::{fields, resolvers::{ReadRootResolver, WriteRootResolver}, types};
             use necrassrs::{Field, Request, Resolver, ResolverError};
+            use resolvers::Counter;
             use std::sync::{
                 Arc, Mutex,
                 atomic::{AtomicI32, Ordering},
@@ -3260,10 +3550,6 @@ mod test {
 
             struct Query(Arc<AtomicI32>);
             struct Mutation(Arc<AtomicI32>);
-            struct Counter {
-                value: i32,
-                completion: &'static str,
-            }
             struct Context<'a> {
                 events: &'a Mutex<Vec<&'static str>>,
             }
@@ -3439,14 +3725,20 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("mutation generation must succeed");
         let consumer = r#"
+            mod resolvers {
+                pub struct Receipt {
+                    pub label: String,
+                }
+            }
+
+            use generated::fields;
             use necrassrs::{Field, Resolver};
 
             struct Query;
             struct Mutation;
-            struct Receipt;
 
-            impl resolvers::ReadRootResolver<()> for Query {}
-            impl resolvers::WriteRootResolver<()> for Mutation {}
+            impl generated::resolvers::ReadRootResolver<()> for Query {}
+            impl generated::resolvers::WriteRootResolver<()> for Mutation {}
 
             impl Resolver<fields::ReadRoot::version, ()> for Query {
                 type Output = String;
@@ -3461,7 +3753,7 @@ mod test {
             }
 
             impl Resolver<fields::WriteRoot::create, ()> for Mutation {
-                type Output = Receipt;
+                type Output = resolvers::Receipt;
 
                 async fn resolve(
                     &self,
@@ -3472,25 +3764,14 @@ mod test {
                 }
             }
 
-            impl Resolver<fields::Receipt::label, ()> for Receipt {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::Receipt::label as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    unimplemented!()
-                }
-            }
-
             pub fn check() {
                 fn require_dispatcher<D: necrassrs::Dispatcher<()>>(_: D) {}
-                require_dispatcher(dispatch::SchemaDispatcher::new(Query, Mutation));
+                let _ = generated::SDL;
+                require_dispatcher(generated::dispatch::SchemaDispatcher::new(Query, Mutation));
             }
         "#;
 
-        assert_consumer_compiles(&generated, consumer);
+        assert_consumer_compiles(&format!("mod generated {{ {generated} }}"), consumer);
     }
 
     #[test]
@@ -3553,35 +3834,28 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("composite generation must succeed");
         let consumer = r#"
+            mod resolvers {
+                pub struct User {
+                    pub name: String,
+                }
+            }
+
             use generated::fields;
             use necrassrs::{Field, Resolver};
 
             struct Query;
-            struct User { name: String }
 
             impl<C> generated::resolvers::QueryResolver<C> for Query {}
 
             impl<C: Sync> Resolver<fields::Query::viewer, C> for Query {
-                type Output = User;
+                type Output = resolvers::User;
 
                 async fn resolve(
                     &self,
                     _context: &C,
                     _args: <fields::Query::viewer as Field>::Args,
                 ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(User { name: String::from("Sheri") })
-                }
-            }
-
-            impl<C: Sync> Resolver<fields::User::name, C> for User {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &C,
-                    _args: <fields::User::name as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(self.name.clone())
+                    Ok(resolvers::User { name: String::from("Sheri") })
                 }
             }
 
@@ -3615,11 +3889,17 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("Object list generation must succeed");
         let consumer = r#"
+            mod resolvers {
+                pub struct User {
+                    pub name: String,
+                }
+            }
+
             use generated::fields;
             use necrassrs::{Field, Resolver};
+            use resolvers::User;
 
             struct Query;
-            struct User { name: String }
             struct Context<'a> { punctuation: &'a str }
 
             impl<C> generated::resolvers::QueryResolver<C> for Query {}
@@ -3700,11 +3980,17 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("nullable Object generation must succeed");
         let consumer = r#"
+            mod resolvers {
+                pub struct User {
+                    pub name: String,
+                }
+            }
+
             use generated::fields;
             use necrassrs::{Field, Resolver};
+            use resolvers::User;
 
             struct Query;
-            struct User { name: String }
 
             impl<C> generated::resolvers::QueryResolver<C> for Query {}
 
@@ -3760,18 +4046,6 @@ mod test {
                 }
             }
 
-            impl<C: Sync> Resolver<fields::User::name, C> for User {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &C,
-                    _args: <fields::User::name as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(self.name.clone())
-                }
-            }
-
             fn main() {
                 let schema = necrassrs::Schema::parse_and_validate(
                     generated::SDL, "schema.graphql",
@@ -3824,7 +4098,7 @@ mod test {
                     strict(fail: Boolean!): User!
                 }
                 union Search = User | Organization
-                type User { value: String! }
+                type User { value(tag: Int = 0): String! }
                 type Organization { value: String! }
             "#,
             "schema.graphql",
@@ -3832,14 +4106,18 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("composite generation must succeed");
         let consumer = r##"
+            mod resolvers {
+                pub struct User { pub value: &'static str, pub fail: bool }
+                pub struct Organization { pub value: String }
+            }
+
             use generated::{fields, resolvers::QueryResolver, types};
             use necrassrs::{Field, Resolver};
+            use resolvers::User;
             use std::sync::atomic::{AtomicUsize, Ordering};
 
             struct Query;
             struct Context { calls: AtomicUsize }
-            struct User { value: &'static str, fail: bool }
-            struct Organization;
 
             impl QueryResolver<Context> for Query {}
 
@@ -3900,7 +4178,7 @@ mod test {
             }
 
             impl Resolver<fields::Query::r#abstract, Context> for Query {
-                type Output = Option<types::Search<User, Organization>>;
+                type Output = Option<types::Search>;
 
                 async fn resolve(
                     &self,
@@ -3943,18 +4221,6 @@ mod test {
                     } else {
                         Ok(String::from(self.value))
                     }
-                }
-            }
-
-            impl Resolver<fields::Organization::value, Context> for Organization {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &Context,
-                    _args: <fields::Organization::value as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(String::from("organization"))
                 }
             }
 
@@ -4059,22 +4325,28 @@ mod test {
         let generated =
             super::generate(&schema).expect("multilevel Object generation must succeed");
         let consumer = r##"
+            mod resolvers {
+                use std::sync::{Arc, atomic::AtomicUsize};
+                pub struct User {
+                    pub organization_name: String,
+                    pub calls: Arc<AtomicUsize>,
+                }
+                pub struct Organization {
+                    pub name: String,
+                    pub calls: Arc<AtomicUsize>,
+                    pub secret: necrassrs::Stored<String>,
+                }
+            }
+
             use generated::fields;
             use necrassrs::{Field, Resolver};
+            use resolvers::{Organization, User};
             use std::sync::{
                 Arc,
                 atomic::{AtomicUsize, Ordering},
             };
 
             struct Query { calls: Arc<AtomicUsize> }
-            struct User {
-                organization_name: String,
-                calls: Arc<AtomicUsize>,
-            }
-            struct Organization {
-                name: String,
-                calls: Arc<AtomicUsize>,
-            }
             struct Context<'a> { punctuation: &'a str }
 
             impl<C> generated::resolvers::QueryResolver<C> for Query {}
@@ -4105,6 +4377,7 @@ mod test {
                     Ok(Organization {
                         name: format!("{}-{}", self.organization_name, args.code),
                         calls: Arc::clone(&self.calls),
+                        secret: necrassrs::Stored::Unselected,
                     })
                 }
             }
@@ -4119,18 +4392,6 @@ mod test {
                 ) -> Result<Self::Output, necrassrs::ResolverError> {
                     self.calls.fetch_add(1, Ordering::Relaxed);
                     Ok(format!("{}: {}{}", args.prefix, self.name, context.punctuation))
-                }
-            }
-
-            impl<'ctx> Resolver<fields::Organization::secret, Context<'ctx>> for Organization {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &Context<'ctx>,
-                    _args: <fields::Organization::secret as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    panic!("unselected field must not execute")
                 }
             }
 
@@ -4196,11 +4457,18 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("recursive Object generation must succeed");
         let consumer = r##"
+            mod resolvers {
+                pub struct User {
+                    pub remaining: u8,
+                    pub name: String,
+                }
+            }
+
             use generated::fields;
             use necrassrs::{Field, Resolver};
+            use resolvers::User;
 
             struct Query;
-            struct User { remaining: u8 }
 
             impl generated::resolvers::QueryResolver<()> for Query {}
 
@@ -4212,19 +4480,7 @@ mod test {
                     _context: &(),
                     _args: <fields::Query::viewer as Field>::Args,
                 ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(User { remaining: 2 })
-                }
-            }
-
-            impl Resolver<fields::User::name, ()> for User {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::User::name as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(format!("User {}", self.remaining))
+                    Ok(User { remaining: 2, name: String::from("User 2") })
                 }
             }
 
@@ -4236,7 +4492,10 @@ mod test {
                     _context: &(),
                     _args: <fields::User::friend as Field>::Args,
                 ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(self.remaining.checked_sub(1).map(|remaining| User { remaining }))
+                    Ok(self.remaining.checked_sub(1).map(|remaining| User {
+                        remaining,
+                        name: format!("User {remaining}"),
+                    }))
                 }
             }
 
@@ -4301,17 +4560,21 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("Union generation must succeed");
         let consumer = r##"
+            mod resolvers {
+                pub struct User { pub name: String }
+                pub struct Organization { pub title: String }
+            }
+
             use generated::{fields, types};
             use necrassrs::{Field, Resolver};
+            use resolvers::{Organization, User};
 
             struct Query;
-            struct User(String);
-            struct Organization(String);
 
             impl generated::resolvers::QueryResolver<()> for Query {}
 
             impl Resolver<fields::Query::search, ()> for Query {
-                type Output = types::SearchResult<User, Organization>;
+                type Output = types::SearchResult;
 
                 async fn resolve(
                     &self,
@@ -4319,36 +4582,12 @@ mod test {
                     args: <fields::Query::search as Field>::Args,
                 ) -> Result<Self::Output, necrassrs::ResolverError> {
                     Ok(match args.kind.as_str() {
-                        "user" => types::SearchResult::User(User(String::from("Sheri"))),
-                        "organization" => types::SearchResult::Organization(Organization(
-                            String::from("Witch Court"),
-                        )),
+                        "user" => types::SearchResult::User(User { name: String::from("Sheri") }),
+                        "organization" => types::SearchResult::Organization(Organization {
+                            title: String::from("Witch Court"),
+                        }),
                         _ => return Err(necrassrs::ResolverError::new("unknown kind")),
                     })
-                }
-            }
-
-            impl Resolver<fields::User::name, ()> for User {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::User::name as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(self.0.clone())
-                }
-            }
-
-            impl Resolver<fields::Organization::title, ()> for Organization {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::Organization::title as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(self.0.clone())
                 }
             }
 
@@ -4421,17 +4660,21 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("Interface generation must succeed");
         let consumer = r##"
+            mod resolvers {
+                pub struct User { pub id: necrassrs::Id, pub name: String }
+                pub struct Organization { pub id: necrassrs::Id, pub name: String }
+            }
+
             use generated::{fields, types};
             use necrassrs::{Field, Resolver};
+            use resolvers::{Organization, User};
 
             struct Query;
-            struct User;
-            struct Organization;
 
             impl generated::resolvers::QueryResolver<()> for Query {}
 
             impl Resolver<fields::Query::entity, ()> for Query {
-                type Output = types::Node<User, Organization>;
+                type Output = types::Node;
 
                 async fn resolve(
                     &self,
@@ -4439,58 +4682,16 @@ mod test {
                     args: <fields::Query::entity as Field>::Args,
                 ) -> Result<Self::Output, necrassrs::ResolverError> {
                     Ok(match args.kind.as_str() {
-                        "user" => types::Node::User(User),
-                        "organization" => types::Node::Organization(Organization),
+                        "user" => types::Node::User(User {
+                            id: necrassrs::Id::from("user-1"),
+                            name: String::from("Sheri"),
+                        }),
+                        "organization" => types::Node::Organization(Organization {
+                            id: necrassrs::Id::from("organization-1"),
+                            name: String::from("Witch Court"),
+                        }),
                         _ => return Err(necrassrs::ResolverError::new("unknown kind")),
                     })
-                }
-            }
-
-            impl Resolver<fields::User::id, ()> for User {
-                type Output = necrassrs::Id;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::User::id as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(necrassrs::Id::from("user-1"))
-                }
-            }
-
-            impl Resolver<fields::User::name, ()> for User {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::User::name as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(String::from("Sheri"))
-                }
-            }
-
-            impl Resolver<fields::Organization::id, ()> for Organization {
-                type Output = necrassrs::Id;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::Organization::id as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(necrassrs::Id::from("organization-1"))
-                }
-            }
-
-            impl Resolver<fields::Organization::name, ()> for Organization {
-                type Output = String;
-
-                async fn resolve(
-                    &self,
-                    _context: &(),
-                    _args: <fields::Organization::name as Field>::Args,
-                ) -> Result<Self::Output, necrassrs::ResolverError> {
-                    Ok(String::from("Witch Court"))
                 }
             }
 
@@ -4572,17 +4773,25 @@ mod test {
             let generated = super::generate(&schema).expect("abstract generation must succeed");
             let consumer = format!(
                 r#"
-                    struct User;
-                    struct Organization;
-                    struct Post;
+                    mod resolvers {{
+                        pub struct User {{ pub id: necrassrs::Id }}
+                        pub struct Organization {{ pub id: necrassrs::Id }}
+                        pub struct Post {{ pub id: necrassrs::Id }}
+                    }}
 
                     fn invalid() {{
-                        let _ = types::{abstract_type}::<User, Organization>::Post(Post);
+                        let _ = generated::types::{abstract_type}::Post(resolvers::Post {{
+                            id: necrassrs::Id::from("1"),
+                        }});
                     }}
                 "#,
             );
 
-            assert_consumer_fails(&generated.to_string(), &consumer, "E0599");
+            assert_consumer_fails(
+                &format!("mod generated {{ {generated} }}"),
+                &consumer,
+                "E0599",
+            );
         }
     }
 
@@ -6191,12 +6400,27 @@ mod test {
         .expect("the test schema must be valid");
         let generated = super::generate(&schema).expect("generation must succeed");
         let consumer = r#"
+            #[allow(non_camel_case_types)]
+            mod resolvers {
+                pub struct A_B;
+                pub struct A;
+                pub struct _self;
+                pub struct __self;
+                pub struct User;
+                pub struct user;
+                pub struct UserResolver;
+            }
+
+            use generated::types;
+
             pub struct Query;
             pub struct Context;
 
-            impl resolvers::QueryResolver<Context> for Query {}
+            impl generated::resolvers::QueryResolver<Context> for Query {}
 
             pub fn check() {
+                let _ = generated::SDL;
+                let _ = generated::dispatch::SchemaDispatcher::new(Query);
                 let _: String = types::Query::hello::Args { name: String::new() }.name;
                 let _: String = types::Query::Hello::Args { name: String::new() }.name;
                 let _ = types::Query::r#type::Args {
@@ -6213,7 +6437,7 @@ mod test {
             }
         "#;
 
-        assert_consumer_compiles(&generated, consumer);
+        assert_consumer_compiles(&format!("mod generated {{ {generated} }}"), consumer);
     }
 
     const HELLO_CONSUMER: &str = r#"
@@ -6534,5 +6758,281 @@ mod test {
         "#;
 
         assert_consumer(&format!("mod generated {{ {generated} }}"), consumer, true);
+    }
+
+    #[test]
+    fn stored_field_classification_distinguishes_roots_arguments_and_composites() {
+        let schema = Schema::parse_and_validate(
+            r#"
+                schema { query: RootQuery mutation: RootMutation subscription: RootSub }
+                scalar Custom
+                enum Role { ADMIN MEMBER }
+                interface Node { id: ID! }
+                union Any = Operator
+                type RootQuery { leaf: String! op: Operator }
+                type RootMutation { leaf: Int! }
+                type RootSub { leaf: Boolean! }
+                type Operator implements Node {
+                    id: ID!
+                    codename: String
+                    roles: [Role!]!
+                    tags: [[String]]
+                    custom: Custom!
+                    withArg(flag: Boolean): String!
+                    selfRef: Operator
+                    nodeRef: Node
+                    anyRef: Any
+                }
+            "#,
+            "schema.graphql",
+        )
+        .unwrap();
+        let roots = super::root_type_names(&schema);
+        let check = |ty: &str, field: &str| {
+            let def = schema.type_field(ty, field).unwrap();
+            super::is_stored_field(&schema, ty, def, &roots)
+        };
+        assert!(!check("RootQuery", "leaf"));
+        assert!(!check("RootQuery", "op"));
+        assert!(!check("RootMutation", "leaf"));
+        assert!(!check("RootSub", "leaf"));
+        assert!(check("Operator", "id"));
+        assert!(check("Operator", "codename"));
+        assert!(check("Operator", "roles"));
+        assert!(check("Operator", "tags"));
+        assert!(check("Operator", "custom"));
+        assert!(!check("Operator", "withArg"));
+        assert!(!check("Operator", "selfRef"));
+        assert!(!check("Operator", "nodeRef"));
+        assert!(!check("Operator", "anyRef"));
+    }
+
+    #[test]
+    fn generated_consumer_resolves_stored_fields_and_child_selection_end_to_end() {
+        let schema = Schema::parse_and_validate(
+            r#"
+                scalar Tag
+                enum Role { FIELD COMMAND }
+                type Operator {
+                    id: ID!
+                    codename: String!
+                    nickname: String
+                    roles: [Role!]!
+                    tags: [Tag]
+                    score: Float!
+                }
+                type Query {
+                    operator(codename: String!, failId: Boolean! = false, failNick: Boolean! = false, omitId: Boolean! = false): Operator
+                }
+            "#,
+            "schema.graphql",
+        )
+        .unwrap();
+        let generated = super::generate(&schema).unwrap();
+        let consumer = r##"
+            mod resolvers {
+                use necrassrs::{JsonValue, Scalar, ScalarError, ScalarLiteral};
+                pub struct Tag(pub String);
+                impl Scalar for Tag {
+                    fn parse_literal(_: &ScalarLiteral) -> Result<Self, ScalarError> { Err(ScalarError::new("unused")) }
+                    fn parse_value(_: &JsonValue) -> Result<Self, ScalarError> { Err(ScalarError::new("unused")) }
+                    fn serialize(&self) -> Result<JsonValue, ScalarError> { Ok(JsonValue::from(self.0.as_str())) }
+                }
+                pub struct Operator {
+                    pub id: necrassrs::Stored<necrassrs::Id>,
+                    pub codename: String,
+                    pub nickname: necrassrs::Stored<Option<String>>,
+                    pub roles: Vec<crate::generated::types::Role>,
+                    pub tags: Option<Vec<Option<Tag>>>,
+                    pub score: f64,
+                }
+            }
+            use generated::{fields, types};
+            use necrassrs::{Field, Resolver, ResolverError, Stored};
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            struct Query;
+            struct Context { id_fetches: AtomicUsize }
+            impl generated::resolvers::QueryResolver<Context> for Query {}
+
+            impl Resolver<fields::Query::operator, Context> for Query {
+                type Output = Option<resolvers::Operator>;
+                async fn resolve(
+                    &self,
+                    context: &Context,
+                    args: <fields::Query::operator as Field>::Args,
+                ) -> Result<Self::Output, ResolverError> {
+                    let id = if args.omitId {
+                        Stored::Unselected
+                    } else if args.selection().contains::<fields::Operator::id>() {
+                        context.id_fetches.fetch_add(1, Ordering::Relaxed);
+                        if args.failId {
+                            Stored::Error(ResolverError::new("Operator id unavailable").with_extension("code", "NO_ID"))
+                        } else {
+                            Stored::Value(necrassrs::Id::from("op-7"))
+                        }
+                    } else {
+                        Stored::Unselected
+                    };
+                    let nickname = if args.failNick {
+                        Stored::Error(ResolverError::new("Nick unavailable").with_extension("code", "NO_NICK"))
+                    } else {
+                        Stored::Value(Some(String::from("Detective")))
+                    };
+                    Ok(Some(resolvers::Operator {
+                        id,
+                        codename: args.codename,
+                        nickname,
+                        roles: vec![types::Role::COMMAND],
+                        tags: Some(vec![Some(resolvers::Tag(String::from("alpha"))), None]),
+                        score: 9.5,
+                    }))
+                }
+            }
+
+            fn main() {
+                let schema = necrassrs::Schema::parse_and_validate(generated::SDL, "schema.graphql").unwrap();
+                let dispatcher = generated::dispatch::SchemaDispatcher::new(Query);
+                let ctx = Context { id_fetches: AtomicUsize::new(0) };
+
+                // 1. Unselected id skips fetch and succeeds.
+                let r1 = serde_json::to_value(futures::executor::block_on(necrassrs::execute(
+                    &schema, &necrassrs::Request::new("{ operator(codename: \"Reed\") { codename roles tags score } }"), &dispatcher, &ctx,
+                ))).unwrap();
+                assert_eq!(ctx.id_fetches.load(Ordering::Relaxed), 0);
+                assert_eq!(r1, serde_json::json!({ "data": { "operator": { "codename": "Reed", "roles": ["COMMAND"], "tags": ["alpha", null], "score": 9.5 } } }));
+
+                // 2. Failed nullable stored field returns null + error with extensions.
+                let r2 = serde_json::to_value(futures::executor::block_on(necrassrs::execute(
+                    &schema, &necrassrs::Request::new("{ operator(codename: \"Reed\", failNick: true) { id nickname } }"), &dispatcher, &ctx,
+                ))).unwrap();
+                assert_eq!(ctx.id_fetches.load(Ordering::Relaxed), 1);
+                assert_eq!(r2["data"], serde_json::json!({ "operator": { "id": "op-7", "nickname": null } }));
+                assert_eq!(r2["errors"][0]["path"], serde_json::json!(["operator", "nickname"]));
+                assert_eq!(r2["errors"][0]["extensions"], serde_json::json!({ "code": "NO_NICK" }));
+
+                // 3. Failed non-null stored field propagates null to nullable parent.
+                let r3 = serde_json::to_value(futures::executor::block_on(necrassrs::execute(
+                    &schema, &necrassrs::Request::new("{ operator(codename: \"Reed\", failId: true) { id codename } }"), &dispatcher, &ctx,
+                ))).unwrap();
+                assert_eq!(r3["data"], serde_json::json!({ "operator": null }));
+                assert_eq!(r3["errors"][0]["path"], serde_json::json!(["operator", "id"]));
+                assert_eq!(r3["errors"][0]["extensions"], serde_json::json!({ "code": "NO_ID" }));
+
+                // 4. Unselected read for selected non-null field errors without panicking.
+                let r4 = serde_json::to_value(futures::executor::block_on(necrassrs::execute(
+                    &schema, &necrassrs::Request::new("{ operator(codename: \"Reed\", omitId: true) { id } }"), &dispatcher, &ctx,
+                ))).unwrap();
+                assert_eq!(r4["data"], serde_json::json!({ "operator": null }));
+                assert_eq!(r4["errors"][0]["path"], serde_json::json!(["operator", "id"]));
+            }
+        "##;
+        assert_consumer(&format!("mod generated {{ {generated} }}"), consumer, true);
+    }
+
+    #[test]
+    fn generated_consumer_handles_selection_argument_name_collisions_and_private_backing() {
+        let schema = Schema::parse_and_validate(
+            r#"
+                type Operator { id: ID! }
+                type Query { op(selection: String!, _selection: Int!): Operator }
+            "#,
+            "schema.graphql",
+        )
+        .unwrap();
+        let generated = super::generate(&schema).unwrap();
+        let consumer = r##"
+            mod resolvers { pub struct Operator { pub id: necrassrs::Id } }
+            use generated::fields;
+            use necrassrs::{Field, Resolver, ResolverError};
+            struct Query;
+            impl generated::resolvers::QueryResolver<()> for Query {}
+            impl Resolver<fields::Query::op, ()> for Query {
+                type Output = Option<resolvers::Operator>;
+                async fn resolve(&self, _: &(), args: <fields::Query::op as Field>::Args) -> Result<Self::Output, ResolverError> {
+                    let selected = args.selection().contains::<fields::Operator::id>();
+                    Ok(Some(resolvers::Operator {
+                        id: necrassrs::Id::from(format!("{}:{}:{selected}", args.selection, args.__selection)),
+                    }))
+                }
+            }
+            fn main() {
+                let schema = necrassrs::Schema::parse_and_validate(generated::SDL, "schema.graphql").unwrap();
+                let dispatcher = generated::dispatch::SchemaDispatcher::new(Query);
+                let response = serde_json::to_value(futures::executor::block_on(necrassrs::execute(
+                    &schema, &necrassrs::Request::new("{ op(selection: \"a\", _selection: 3) { id } }"), &dispatcher, &(),
+                ))).unwrap();
+                assert_eq!(response, serde_json::json!({ "data": { "op": { "id": "a:3:true" } } }));
+            }
+        "##;
+        assert_consumer(&format!("mod generated {{ {generated} }}"), consumer, true);
+
+        // Struct literal construction outside `generated` must fail because selection field is private.
+        let literal_fail = r##"
+            mod resolvers { pub struct Operator { pub id: necrassrs::Id } }
+            fn bad() {
+                let _ = generated::types::Query::op::Args {
+                    selection: String::new(),
+                    __selection: 0,
+                    _selection: necrassrs::Selection::empty(),
+                };
+            }
+        "##;
+        assert_consumer_fails(
+            &format!("mod generated {{ {generated} }}"),
+            literal_fail,
+            "E0451",
+        );
+    }
+
+    #[test]
+    fn generated_unreachable_non_root_object_and_concrete_abstract_enum_compile() {
+        let schema = Schema::parse_and_validate(
+            r#"
+                interface Previewable { title: String! }
+                type Draft implements Previewable { title: String! }
+                type Query { ping: String! }
+            "#,
+            "schema.graphql",
+        )
+        .unwrap();
+        let generated = super::generate(&schema).unwrap();
+        let consumer = r##"
+            mod resolvers { #[allow(dead_code)] pub struct Draft { pub title: String } }
+            use generated::{fields, types};
+            use necrassrs::{Field, Resolver, ResolverError};
+            struct Query;
+            impl generated::resolvers::QueryResolver<()> for Query {}
+            impl Resolver<fields::Query::ping, ()> for Query {
+                type Output = String;
+                async fn resolve(&self, _: &(), _: <fields::Query::ping as Field>::Args) -> Result<Self::Output, ResolverError> {
+                    let _ = types::Previewable::Draft(resolvers::Draft { title: String::from("x") });
+                    Ok(String::from("pong"))
+                }
+            }
+            fn main() {
+                let schema = necrassrs::Schema::parse_and_validate(generated::SDL, "schema.graphql").unwrap();
+                let dispatcher = generated::dispatch::SchemaDispatcher::new(Query);
+                let response = serde_json::to_value(futures::executor::block_on(necrassrs::execute(
+                    &schema, &necrassrs::Request::new("{ ping }"), &dispatcher, &(),
+                ))).unwrap();
+                assert_eq!(response, serde_json::json!({ "data": { "ping": "pong" } }));
+            }
+        "##;
+        assert_consumer(&format!("mod generated {{ {generated} }}"), consumer, true);
+    }
+
+    #[test]
+    fn generated_root_in_abstract_output_is_rejected_with_codegen_error() {
+        for sdl in [
+            "interface Node { id: ID! } type Query implements Node { id: ID! }",
+            "union Any = Query type Query { id: ID! }",
+        ] {
+            let schema = Schema::parse_and_validate(sdl, "schema.graphql").unwrap();
+            assert!(
+                super::generate(&schema).is_err(),
+                "expected CodegenError for {sdl}"
+            );
+        }
     }
 }

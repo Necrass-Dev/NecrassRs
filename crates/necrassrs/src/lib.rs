@@ -35,6 +35,7 @@ pub use reed_compiler::{
     validation::Valid,
 };
 use serde::Serialize;
+use std::sync::Arc;
 
 mod execution;
 mod input;
@@ -100,6 +101,24 @@ pub trait ResolvedObject<C>: Send + Sync {
     > {
         self.resolve(context, coordinate, arguments)
     }
+
+    /// Resolves a field while retaining literal arguments and the immediate child selection.
+    fn resolve_with_selection<'a>(
+        &'a self,
+        context: &'a C,
+        coordinate: FieldCoordinate<'a>,
+        arguments: &'a JsonMap,
+        argument_literals: &'a ScalarLiteralMap,
+        _selection: &'a Selection,
+    ) -> ::core::pin::Pin<
+        Box<
+            dyn ::core::future::Future<Output = Result<ResolvedValue<C>, ResolverError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.resolve_with_literals(context, coordinate, arguments, argument_literals)
+    }
 }
 
 /// A resolved value tree retaining Object parents and conversion errors.
@@ -125,7 +144,7 @@ pub enum ResolvedValue<C = ()> {
 /// assert_eq!(error.message(), "User was not found");
 /// assert!(error.extensions().unwrap().contains_key("code"));
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ResolverError {
     message: String,
     extensions: Option<JsonMap>,
@@ -327,10 +346,112 @@ impl From<&str> for Id {
     }
 }
 
-/// Identifies one generated GraphQL field and its argument type.
-pub trait Field {
+/// Identifies one generated GraphQL field coordinate.
+pub trait FieldMarker {
+    /// Name of the concrete GraphQL Object type declaring this field.
+    const PARENT_TYPE: &'static str;
+    /// Field name as written in SDL.
+    const NAME: &'static str;
+}
+
+/// Identifies one generated resolver-backed GraphQL field and its argument type.
+pub trait Field: FieldMarker {
     /// Arguments passed to the field resolver after GraphQL coercion.
     type Args: Send;
+}
+
+/// An opt-in wrapper for a stored Object struct field that may fail or be skipped when unselected.
+#[derive(Debug, Clone)]
+pub enum Stored<T> {
+    /// A computed value completed like a plain stored field.
+    Value(T),
+    /// A field error reported at this stored field's own response path.
+    Error(ResolverError),
+    /// Recorded when the parent skipped computing an unselected field.
+    Unselected,
+}
+
+#[doc(hidden)]
+pub enum StoredValueRef<'a, T> {
+    Value(&'a T),
+    Error(&'a ResolverError),
+    Unselected,
+}
+
+#[doc(hidden)]
+pub trait ReadStoredField<T> {
+    fn read_stored(&self) -> StoredValueRef<'_, T>;
+}
+
+impl<T> ReadStoredField<T> for T {
+    fn read_stored(&self) -> StoredValueRef<'_, T> {
+        StoredValueRef::Value(self)
+    }
+}
+
+impl<T> ReadStoredField<T> for Stored<T> {
+    fn read_stored(&self) -> StoredValueRef<'_, T> {
+        match self {
+            Self::Value(value) => StoredValueRef::Value(value),
+            Self::Error(error) => StoredValueRef::Error(error),
+            Self::Unselected => StoredValueRef::Unselected,
+        }
+    }
+}
+
+#[doc(hidden)]
+#[inline]
+pub fn read_stored_field<T, F: ReadStoredField<T> + ?Sized>(field: &F) -> StoredValueRef<'_, T> {
+    field.read_stored()
+}
+
+#[doc(hidden)]
+pub fn unselected_stored_field_error<C>(parent_type: &str, field_name: &str) -> ResolvedValue<C> {
+    ResolvedValue::Error(ResolverError::new(format!(
+        "Parent resolver did not provide a value for field '{parent_type}.{field_name}'."
+    )))
+}
+
+/// Immediate child fields selected on a composite GraphQL field result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    fields: Option<Arc<[(String, String)]>>,
+}
+
+impl Selection {
+    /// Creates an empty child selection.
+    pub fn empty() -> Self {
+        Self { fields: None }
+    }
+
+    pub(crate) fn from_entries(mut entries: Vec<(String, String)>) -> Self {
+        if entries.is_empty() {
+            return Self::empty();
+        }
+        entries.sort();
+        entries.dedup();
+        Self {
+            fields: Some(Arc::from(entries)),
+        }
+    }
+
+    /// Reports whether the generated field marker `F` is selected on the returned value.
+    ///
+    /// For an Interface or Union result, `F` is a field marker of a concrete Object type,
+    /// and the answer applies only to values of that concrete type.
+    pub fn contains<F: FieldMarker>(&self) -> bool {
+        let Some(fields) = &self.fields else {
+            return false;
+        };
+        fields
+            .binary_search_by(|(parent, field)| {
+                parent
+                    .as_str()
+                    .cmp(F::PARENT_TYPE)
+                    .then_with(|| field.as_str().cmp(F::NAME))
+            })
+            .is_ok()
+    }
 }
 
 /// Resolves a generated GraphQL field against an application-owned parent value.
