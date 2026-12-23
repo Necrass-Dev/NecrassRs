@@ -49,8 +49,9 @@ together with `errors` that carry the field's response path and locations.
 
 Resolvers return `ResolverError` for application failures. Its message and
 optional extensions become an execution error at that field. Argument coercion
-result conversion failures, `Stored::Error`, and reading `Stored::Unselected`
-for a selected stored field are execution errors at the same position.
+failures, result conversion failures, `Stored::Error`, and reading
+`Stored::Unselected` for a selected stored field are execution errors at the
+same position.
 Transports should use these classifications rather than inspecting error text
 or whether `data` is null; [GraphQL over HTTP](/docs/graphql-over-http/#status-and-error-contract)
 maps them to HTTP statuses.

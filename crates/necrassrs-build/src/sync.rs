@@ -1631,6 +1631,7 @@ fn update_existing(
         .iter()
         .filter_map(item_type_name)
         .collect::<BTreeSet<_>>();
+    let stored_aliases = collect_stored_aliases(&ast.items);
     let object_plan_by_name = object_plans
         .iter()
         .map(|plan| (plan.mapped_name.as_str(), plan))
@@ -1646,6 +1647,7 @@ fn update_existing(
                         plan,
                         &scope,
                         &local_type_names,
+                        &stored_aliases,
                         existing_resolvers,
                         true,
                         source,
@@ -3154,9 +3156,45 @@ fn is_crate_visible(vis: &syn::Visibility, in_entry_module: bool) -> bool {
     }
 }
 
+fn collect_stored_aliases_in_tree(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    aliases: &mut BTreeSet<String>,
+) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.unraw().to_string());
+            collect_stored_aliases_in_tree(&path.tree, prefix, aliases);
+            prefix.pop();
+        }
+        syn::UseTree::Rename(rename) => {
+            if prefix.len() == 1 && prefix[0] == "necrassrs" && rename.ident.unraw() == "Stored" {
+                aliases.insert(rename.rename.unraw().to_string());
+            }
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_stored_aliases_in_tree(item, prefix, aliases);
+            }
+        }
+        syn::UseTree::Name(_) | syn::UseTree::Glob(_) => {}
+    }
+}
+
+fn collect_stored_aliases(items: &[Item]) -> BTreeSet<String> {
+    let mut aliases = BTreeSet::new();
+    for item in items {
+        if let Item::Use(item_use) = item {
+            collect_stored_aliases_in_tree(&item_use.tree, &mut Vec::new(), &mut aliases);
+        }
+    }
+    aliases
+}
+
 fn stored_wrapper_inner_type<'a>(
     ty: &'a Type,
     local_type_names: &BTreeSet<String>,
+    stored_aliases: &BTreeSet<String>,
 ) -> Option<&'a Type> {
     let ty = match ty {
         Type::Group(group) => &*group.elem,
@@ -3181,6 +3219,11 @@ fn stored_wrapper_inner_type<'a>(
     {
         ["Stored"] => path.path.leading_colon.is_none() && !local_type_names.contains("Stored"),
         ["necrassrs", "Stored"] => true,
+        [single] => {
+            path.path.leading_colon.is_none()
+                && stored_aliases.contains(*single)
+                && !local_type_names.contains(*single)
+        }
         _ => false,
     };
     if !is_stored {
@@ -3235,12 +3278,42 @@ fn field_removal_range(source: &str, source_offset: usize, field: &syn::Field) -
     start..end
 }
 
+fn is_legacy_clone_copy_derive(attr: &syn::Attribute) -> bool {
+    quote!(#attr).to_string() == "# [derive (Clone , Copy)]"
+}
+
+fn attr_removal_range(source: &str, source_offset: usize, attr: &syn::Attribute) -> Range<usize> {
+    let raw = attr.span().byte_range();
+    let mut start = raw.start;
+    let mut end = raw.end;
+    let tail = &source[source_offset + end..];
+    let mut advance = 0usize;
+    let bytes = tail.as_bytes();
+    while advance < bytes.len() && (bytes[advance] == b' ' || bytes[advance] == b'\t') {
+        advance += 1;
+    }
+    if advance < bytes.len() && bytes[advance] == b'\r' {
+        advance += 1;
+    }
+    if advance < bytes.len() && bytes[advance] == b'\n' {
+        advance += 1;
+    }
+    end += advance;
+    let head = &source[source_offset..source_offset + start];
+    let line_start = head.rfind('\n').map_or(0, |pos| pos + 1);
+    if head[line_start..].bytes().all(|b| b == b' ' || b == b'\t') {
+        start = line_start;
+    }
+    start..end
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reconcile_object_struct(
     item: &syn::ItemStruct,
     plan: &ObjectStructPlan,
     scope: &RenderScope,
     local_type_names: &BTreeSet<String>,
+    stored_aliases: &BTreeSet<String>,
     existing_resolvers: &BTreeSet<(String, String)>,
     in_entry_module: bool,
     source: &str,
@@ -3282,6 +3355,14 @@ fn reconcile_object_struct(
             if plan.stored_fields.is_empty() {
                 return Ok(());
             }
+            for attr in &item.attrs {
+                if is_legacy_clone_copy_derive(attr) {
+                    edits.push(Edit {
+                        range: attr_removal_range(source, source_offset, attr),
+                        replacement: String::new(),
+                    });
+                }
+            }
             let semi = item.semi_token.expect("unit struct must have semicolon");
             let fields = plan
                 .stored_fields
@@ -3302,8 +3383,9 @@ fn reconcile_object_struct(
                 .map(|field| (field.mapped_name.as_str(), field))
                 .collect::<BTreeMap<_, _>>();
             let mut seen_stored = BTreeSet::new();
+            let mut removed_indices = BTreeSet::new();
 
-            for field in &named.named {
+            for (index, field) in named.named.iter().enumerate() {
                 let ident = field.ident.as_ref().expect("named field must have ident");
                 let field_name = ident.unraw().to_string();
                 if let Some(sdl_resolver_field) = plan.resolver_fields.get(&field_name) {
@@ -3322,6 +3404,7 @@ fn reconcile_object_struct(
                             ),
                         ));
                     }
+                    removed_indices.insert(index);
                     edits.push(Edit {
                         range: field_removal_range(source, source_offset, field),
                         replacement: String::new(),
@@ -3339,7 +3422,9 @@ fn reconcile_object_struct(
                             ),
                         ));
                     }
-                    if let Some(inner) = stored_wrapper_inner_type(&field.ty, local_type_names) {
+                    if let Some(inner) =
+                        stored_wrapper_inner_type(&field.ty, local_type_names, stored_aliases)
+                    {
                         if !equivalent_output_type(inner, &desired.ty) {
                             edits.push(Edit {
                                 range: inner.span().byte_range(),
@@ -3366,9 +3451,17 @@ fn reconcile_object_struct(
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
                 let close_brace = named.brace_token.span.close().byte_range().start;
-                let needs_comma = !named.named.is_empty() && !named.named.trailing_punct();
-                if needs_comma {
-                    let last_end = named.named.last().unwrap().span().byte_range().end;
+                let last_retained = named
+                    .named
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(index, _)| !removed_indices.contains(index));
+                if let Some((last_idx, last_field)) = last_retained
+                    && last_idx + 1 == named.named.len()
+                    && !named.named.trailing_punct()
+                {
+                    let last_end = last_field.span().byte_range().end;
                     edits.push(Edit {
                         range: last_end..last_end,
                         replacement: String::from(","),
@@ -3413,6 +3506,7 @@ fn reconcile_inline_struct(
             .iter()
             .filter_map(item_type_name)
             .collect::<BTreeSet<_>>();
+        let stored_aliases = collect_stored_aliases(items);
         let item_struct = items.iter().find_map(|item| match item {
             Item::Struct(s) if s.ident.unraw() == plan.mapped_name => Some(s),
             _ => None,
@@ -3431,6 +3525,7 @@ fn reconcile_inline_struct(
             plan,
             &scope,
             &local_type_names,
+            &stored_aliases,
             existing_resolvers,
             false,
             source,
@@ -5967,5 +6062,56 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         assert!(src.contains("pub title: String"), "{src}");
         assert!(src.contains("pub struct Unwired"), "{src}");
         assert!(src.contains("pub label: String"), "{src}");
+    }
+
+    #[test]
+    fn stored_to_resolver_removing_last_field_without_trailing_comma_and_adding_stored_field() {
+        let file = ResolverFile::new();
+        fs::write(
+            &file.path,
+            "pub struct Query;\npub struct Operator { pub codename: String }\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n",
+        )
+        .unwrap();
+        file.synchronize("type Operator { codename(upper: Boolean): String! rank: Int! } type Query { ping: String! }")
+            .unwrap();
+        let updated = file.read();
+        assert!(!updated.contains("pub codename:"), "{updated}");
+        assert!(updated.contains("pub rank: i32,"), "{updated}");
+        assert!(updated.contains("fields::Operator::codename"), "{updated}");
+    }
+
+    #[test]
+    fn synchronization_preserves_aliased_stored_wrapper_import() {
+        let file = ResolverFile::new();
+        fs::write(
+            &file.path,
+            "use necrassrs::Stored as S;\npub struct Query;\npub struct Operator {\n    pub id: S<necrassrs::Id>,\n}\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n",
+        )
+        .unwrap();
+        file.synchronize("type Operator { id: ID } type Query { ping: String! }")
+            .unwrap();
+        let updated = file.read();
+        assert!(
+            updated.contains("pub id: S<Option<necrassrs::Id>>,"),
+            "{updated}"
+        );
+    }
+
+    #[test]
+    fn upgrading_legacy_copy_unit_struct_removes_generated_copy_derive() {
+        let file = ResolverFile::new();
+        fs::write(
+            &file.path,
+            "pub struct Query;\n#[allow(non_camel_case_types)]\n#[derive(Clone, Copy)]\npub struct Operator;\nimpl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}\n",
+        )
+        .unwrap();
+        file.synchronize("type Operator { name: String! } type Query { ping: String! }")
+            .unwrap();
+        let updated = file.read();
+        assert!(updated.contains("pub name: String,"), "{updated}");
+        assert!(
+            !updated.contains("Copy"),
+            "legacy Copy derive must be removed: {updated}"
+        );
     }
 }
