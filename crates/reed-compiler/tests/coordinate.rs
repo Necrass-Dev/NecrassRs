@@ -182,26 +182,28 @@ fn rejects_ignored_tokens_inside_a_coordinate() {
 fn resolves_each_kind_of_schema_element() {
     let schema = schema();
 
-    let Ok(SchemaCoordinateLookup::Type(ExtendedType::Object(business))) =
+    let Ok(Some(SchemaCoordinateLookup::Type(ExtendedType::Object(business)))) =
         parse("Business").lookup(&schema)
     else {
         panic!("`Business` should resolve to an object type");
     };
     assert_eq!(business.name, "Business");
 
-    let Ok(SchemaCoordinateLookup::Field(field)) = parse("Business.name").lookup(&schema) else {
+    let Ok(Some(SchemaCoordinateLookup::Field(field))) = parse("Business.name").lookup(&schema)
+    else {
         panic!("`Business.name` should resolve to a field");
     };
     assert_eq!(field.name, "name");
     assert_eq!(field.ty.to_string(), "String");
 
-    let Ok(SchemaCoordinateLookup::Field(field)) = parse("Node.related").lookup(&schema) else {
+    let Ok(Some(SchemaCoordinateLookup::Field(field))) = parse("Node.related").lookup(&schema)
+    else {
         panic!("`Node.related` should resolve to an interface field");
     };
     assert_eq!(field.name, "related");
     assert_eq!(field.ty.to_string(), "[Node]");
 
-    let Ok(SchemaCoordinateLookup::InputField(input_field)) =
+    let Ok(Some(SchemaCoordinateLookup::InputField(input_field))) =
         parse("SearchCriteria.filter").lookup(&schema)
     else {
         panic!("`SearchCriteria.filter` should resolve to an input field");
@@ -209,14 +211,14 @@ fn resolves_each_kind_of_schema_element() {
     assert_eq!(input_field.name, "filter");
     assert_eq!(input_field.ty.to_string(), "SearchFilter");
 
-    let Ok(SchemaCoordinateLookup::EnumValue(value)) =
+    let Ok(Some(SchemaCoordinateLookup::EnumValue(value))) =
         parse("SearchFilter.OPEN_NOW").lookup(&schema)
     else {
         panic!("`SearchFilter.OPEN_NOW` should resolve to an enum value");
     };
     assert_eq!(value.value, "OPEN_NOW");
 
-    let Ok(SchemaCoordinateLookup::Argument(argument)) =
+    let Ok(Some(SchemaCoordinateLookup::Argument(argument))) =
         parse("Query.searchBusiness(criteria:)").lookup(&schema)
     else {
         panic!("`Query.searchBusiness(criteria:)` should resolve to an argument");
@@ -224,7 +226,7 @@ fn resolves_each_kind_of_schema_element() {
     assert_eq!(argument.name, "criteria");
     assert_eq!(argument.ty.to_string(), "SearchCriteria!");
 
-    let Ok(SchemaCoordinateLookup::Argument(argument)) =
+    let Ok(Some(SchemaCoordinateLookup::Argument(argument))) =
         parse("Node.related(first:)").lookup(&schema)
     else {
         panic!("`Node.related(first:)` should resolve to an argument");
@@ -232,12 +234,14 @@ fn resolves_each_kind_of_schema_element() {
     assert_eq!(argument.name, "first");
     assert_eq!(argument.ty.to_string(), "Int");
 
-    let Ok(SchemaCoordinateLookup::Directive(directive)) = parse("@private").lookup(&schema) else {
+    let Ok(Some(SchemaCoordinateLookup::Directive(directive))) = parse("@private").lookup(&schema)
+    else {
         panic!("`@private` should resolve to a directive");
     };
     assert_eq!(directive.name, "private");
 
-    let Ok(SchemaCoordinateLookup::Argument(argument)) = parse("@private(scope:)").lookup(&schema)
+    let Ok(Some(SchemaCoordinateLookup::Argument(argument))) =
+        parse("@private(scope:)").lookup(&schema)
     else {
         panic!("`@private(scope:)` should resolve to a directive argument");
     };
@@ -249,14 +253,14 @@ fn resolves_each_kind_of_schema_element() {
 fn resolves_built_in_schema_elements() {
     let schema = schema();
 
-    let Ok(SchemaCoordinateLookup::Type(ExtendedType::Scalar(string))) =
+    let Ok(Some(SchemaCoordinateLookup::Type(ExtendedType::Scalar(string)))) =
         parse("String").lookup(&schema)
     else {
         panic!("`String` should resolve to a scalar type");
     };
     assert_eq!(string.name, "String");
 
-    let Ok(SchemaCoordinateLookup::Argument(reason)) =
+    let Ok(Some(SchemaCoordinateLookup::Argument(reason))) =
         parse("@deprecated(reason:)").lookup(&schema)
     else {
         panic!("`@deprecated(reason:)` should resolve to a directive argument");
@@ -272,25 +276,33 @@ fn typed_lookups_resolve_their_element_kind() {
     assert_eq!(coord!(Business).lookup(&schema).unwrap().name(), "Business");
     assert!(matches!(
         coord!(Business.email).lookup(&schema),
-        Ok(TypeAttributeLookup::Field(field)) if field.name == "email"
+        Ok(Some(TypeAttributeLookup::Field(field))) if field.name == "email"
     ));
     assert!(matches!(
         coord!(SearchCriteria.name).lookup(&schema),
-        Ok(TypeAttributeLookup::InputField(field)) if field.name == "name"
+        Ok(Some(TypeAttributeLookup::InputField(field))) if field.name == "name"
     ));
     assert!(matches!(
         coord!(SearchFilter.VEGETARIAN_MENU).lookup(&schema),
-        Ok(TypeAttributeLookup::EnumValue(value)) if value.value == "VEGETARIAN_MENU"
+        Ok(Some(TypeAttributeLookup::EnumValue(value))) if value.value == "VEGETARIAN_MENU"
     ));
 
     assert_eq!(
-        coord!(Business.email).lookup_field(&schema).unwrap().name,
+        coord!(Business.email)
+            .lookup_field(&schema)
+            .unwrap()
+            .unwrap()
+            .name,
         "email"
     );
-    assert_eq!(coord!(Node.id).lookup_field(&schema).unwrap().name, "id");
+    assert_eq!(
+        coord!(Node.id).lookup_field(&schema).unwrap().unwrap().name,
+        "id"
+    );
     assert_eq!(
         coord!(SearchCriteria.name)
             .lookup_input_field(&schema)
+            .unwrap()
             .unwrap()
             .name,
         "name"
@@ -299,13 +311,25 @@ fn typed_lookups_resolve_their_element_kind() {
         coord!(SearchFilter.OPEN_NOW)
             .lookup_enum_value(&schema)
             .unwrap()
+            .unwrap()
             .value,
         "OPEN_NOW"
     );
-    assert_eq!(coord!(Query.node(id:)).lookup(&schema).unwrap().name, "id");
+    assert_eq!(
+        coord!(Query.node(id:))
+            .lookup(&schema)
+            .unwrap()
+            .unwrap()
+            .name,
+        "id"
+    );
     assert_eq!(coord!(@private).lookup(&schema).unwrap().name, "private");
     assert_eq!(
-        coord!(@private(scope:)).lookup(&schema).unwrap().name,
+        coord!(@private(scope:))
+            .lookup(&schema)
+            .unwrap()
+            .unwrap()
+            .name,
         "scope"
     );
 }
@@ -327,10 +351,14 @@ fn reports_missing_or_wrong_kind_containing_element() {
         Err(SchemaLookupError::MissingType(ty)) if ty == "Missing"
     ));
     let coordinate = parse("@missing(arg:)");
+    let err = coordinate
+        .lookup(&schema)
+        .expect_err("`@missing(arg:)` must fail because `@missing` does not exist");
     assert!(matches!(
-        coordinate.lookup(&schema),
-        Err(SchemaLookupError::MissingType(directive)) if directive == "missing"
+        err,
+        SchemaLookupError::MissingDirective(directive) if directive == "missing"
     ));
+    assert_eq!(err.to_string(), "directive `@missing` does not exist");
 
     // Member coordinates require an enum, input object, object, or interface type.
     let coordinate = parse("SearchResult.id");
@@ -352,20 +380,44 @@ fn reports_missing_or_wrong_kind_containing_element() {
         coordinate.lookup(&schema),
         Err(SchemaLookupError::MissingAttribute(field)) if field == "missing"
     ));
+    let coordinate = parse("Node.missing(arg:)");
+    assert!(matches!(
+        coordinate.lookup(&schema),
+        Err(SchemaLookupError::MissingAttribute(field)) if field == "missing"
+    ));
     let coordinate = parse("SearchCriteria.name(arg:)");
     assert!(matches!(
         coordinate.lookup(&schema),
-        Err(SchemaLookupError::InvalidArgumentAttribute(field)) if field == "name"
+        Err(SchemaLookupError::InvalidType(ExtendedType::InputObject(ty)))
+            if ty.name == "SearchCriteria"
+    ));
+    let coordinate = parse("SearchCriteria.missing(arg:)");
+    assert!(matches!(
+        coordinate.lookup(&schema),
+        Err(SchemaLookupError::InvalidType(ExtendedType::InputObject(ty)))
+            if ty.name == "SearchCriteria"
     ));
     let coordinate = parse("SearchFilter.OPEN_NOW(arg:)");
     assert!(matches!(
         coordinate.lookup(&schema),
-        Err(SchemaLookupError::InvalidArgumentAttribute(field)) if field == "OPEN_NOW"
+        Err(SchemaLookupError::InvalidType(ExtendedType::Enum(ty)))
+            if ty.name == "SearchFilter"
+    ));
+    let coordinate = parse("SearchFilter.MISSING(arg:)");
+    assert!(matches!(
+        coordinate.lookup(&schema),
+        Err(SchemaLookupError::InvalidType(ExtendedType::Enum(ty)))
+            if ty.name == "SearchFilter"
     ));
     let coordinate = parse("SearchResult.id(arg:)");
     assert!(matches!(
         coordinate.lookup(&schema),
         Err(SchemaLookupError::InvalidType(ExtendedType::Union(_)))
+    ));
+    let coordinate = parse("Rating.value(arg:)");
+    assert!(matches!(
+        coordinate.lookup(&schema),
+        Err(SchemaLookupError::InvalidType(ExtendedType::Scalar(_)))
     ));
 }
 
@@ -416,8 +468,7 @@ fn typed_lookups_reject_the_wrong_kind_of_type() {
     ));
 }
 
-/// A missing leaf element yields no value. The specification says this happens without
-/// raising an error; this test only asserts that no element is returned.
+/// A missing leaf element yields no value without raising an error.
 #[test]
 fn missing_leaf_element_yields_no_value() {
     let schema = schema();
@@ -429,24 +480,40 @@ fn missing_leaf_element_yields_no_value() {
         "SearchCriteria.missing",
         "SearchFilter.MISSING",
         "Query.searchBusiness(missing:)",
+        "Node.related(missing:)",
         "@missing",
         "@private(missing:)",
     ] {
         assert!(
-            parse(input).lookup(&schema).ok().is_none(),
-            "`{input}` should not resolve to an element"
+            matches!(parse(input).lookup(&schema), Ok(None)),
+            "`{input}` should yield no value without raising an error"
         );
     }
-    assert!(coord!(Business.missing)
-        .lookup_field(&schema)
-        .ok()
-        .is_none());
-    assert!(coord!(SearchCriteria.missing)
-        .lookup_input_field(&schema)
-        .ok()
-        .is_none());
-    assert!(coord!(SearchFilter.MISSING)
-        .lookup_enum_value(&schema)
-        .ok()
-        .is_none());
+    assert!(coord!(Missing).lookup(&schema).is_none());
+    assert!(coord!(@missing).lookup(&schema).is_none());
+    assert!(matches!(coord!(Business.missing).lookup(&schema), Ok(None)));
+    assert!(matches!(
+        coord!(Business.missing).lookup_field(&schema),
+        Ok(None)
+    ));
+    assert!(matches!(
+        coord!(Node.missing).lookup_field(&schema),
+        Ok(None)
+    ));
+    assert!(matches!(
+        coord!(SearchCriteria.missing).lookup_input_field(&schema),
+        Ok(None)
+    ));
+    assert!(matches!(
+        coord!(SearchFilter.MISSING).lookup_enum_value(&schema),
+        Ok(None)
+    ));
+    assert!(matches!(
+        coord!(Query.searchBusiness(missing:)).lookup(&schema),
+        Ok(None)
+    ));
+    assert!(matches!(
+        coord!(@private(missing:)).lookup(&schema),
+        Ok(None)
+    ));
 }

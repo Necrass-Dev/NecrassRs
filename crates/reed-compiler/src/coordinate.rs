@@ -189,21 +189,17 @@ pub enum SchemaCoordinateParseError {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SchemaLookupError<'coord, 'schema> {
-    /// The requested type does not exist in the schema.
+    /// A non-leaf type in the coordinate does not exist in the schema.
     #[error("type `{0}` does not exist")]
     MissingType(&'coord NamedType),
-    /// The requested field or enum value does not exist on its type.
+    /// A non-leaf directive in the coordinate does not exist in the schema.
+    #[error("directive `@{0}` does not exist")]
+    MissingDirective(&'coord Name),
+    /// A non-leaf field in the coordinate does not exist on its type.
     #[error("type does not have attribute `{0}`")]
     MissingAttribute(&'coord Name),
-    /// The requested argument can not be looked up because its type does not support arguments.
-    #[error("type attribute `{0}` is not a field and can not have arguments")]
-    InvalidArgumentAttribute(&'coord Name),
-    /// The requested argument does not exist on its field or directive.
-    #[error("field or directive does not have argument `{0}`")]
-    MissingArgument(&'coord Name),
-    /// The requested field or enum value can not be looked up because its type does not support
-    /// fields.
-    #[error("type does not have attributes")]
+    /// A non-leaf type in the coordinate is not a valid kind for this lookup.
+    #[error("type `{}` does not support this lookup", .0.name())]
     InvalidType(&'schema ExtendedType),
 }
 
@@ -241,7 +237,7 @@ impl TypeCoordinate {
         }
     }
 
-    fn lookup_ref<'coord, 'schema>(
+    fn lookup_required<'coord, 'schema>(
         ty: &'coord NamedType,
         schema: &'schema Schema,
     ) -> Result<&'schema ExtendedType, SchemaLookupError<'coord, 'schema>> {
@@ -252,11 +248,10 @@ impl TypeCoordinate {
     }
 
     /// Look up this type coordinate in a schema.
-    pub fn lookup<'coord, 'schema>(
-        &'coord self,
-        schema: &'schema Schema,
-    ) -> Result<&'schema ExtendedType, SchemaLookupError<'coord, 'schema>> {
-        Self::lookup_ref(&self.ty, schema)
+    ///
+    /// Returns `None` if the type does not exist.
+    pub fn lookup<'schema>(&self, schema: &'schema Schema) -> Option<&'schema ExtendedType> {
+        schema.types.get(&self.ty)
     }
 }
 
@@ -290,91 +285,95 @@ impl TypeAttributeCoordinate {
         ty: &'coord NamedType,
         attribute: &'coord Name,
         schema: &'schema Schema,
-    ) -> Result<TypeAttributeLookup<'schema>, SchemaLookupError<'coord, 'schema>> {
-        let ty = TypeCoordinate::lookup_ref(ty, schema)?;
+    ) -> Result<Option<TypeAttributeLookup<'schema>>, SchemaLookupError<'coord, 'schema>> {
+        let ty = TypeCoordinate::lookup_required(ty, schema)?;
         match ty {
-            ExtendedType::Enum(enum_) => enum_
+            ExtendedType::Enum(enum_) => Ok(enum_
                 .values
                 .get(attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(attribute))
-                .map(TypeAttributeLookup::EnumValue),
-            ExtendedType::InputObject(input_object) => input_object
+                .map(TypeAttributeLookup::EnumValue)),
+            ExtendedType::InputObject(input_object) => Ok(input_object
                 .fields
                 .get(attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(attribute))
-                .map(TypeAttributeLookup::InputField),
-            ExtendedType::Object(object) => object
+                .map(TypeAttributeLookup::InputField)),
+            ExtendedType::Object(object) => {
+                Ok(object.fields.get(attribute).map(TypeAttributeLookup::Field))
+            }
+            ExtendedType::Interface(interface) => Ok(interface
                 .fields
                 .get(attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(attribute))
-                .map(TypeAttributeLookup::Field),
-            ExtendedType::Interface(interface) => interface
-                .fields
-                .get(attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(attribute))
-                .map(TypeAttributeLookup::Field),
+                .map(TypeAttributeLookup::Field)),
             ExtendedType::Union(_) | ExtendedType::Scalar(_) => {
                 Err(SchemaLookupError::InvalidType(ty))
             }
         }
     }
 
+    fn lookup_field_ref<'coord, 'schema>(
+        ty: &'coord NamedType,
+        field: &'coord Name,
+        schema: &'schema Schema,
+    ) -> Result<Option<&'schema Component<FieldDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
+        let ty = TypeCoordinate::lookup_required(ty, schema)?;
+        match ty {
+            ExtendedType::Object(object) => Ok(object.fields.get(field)),
+            ExtendedType::Interface(interface) => Ok(interface.fields.get(field)),
+            _ => Err(SchemaLookupError::InvalidType(ty)),
+        }
+    }
+
     /// Look up this type attribute in a schema.
+    ///
+    /// Returns `Ok(None)` if the type exists and supports attributes, but the attribute does not
+    /// exist.
     pub fn lookup<'coord, 'schema>(
         &'coord self,
         schema: &'schema Schema,
-    ) -> Result<TypeAttributeLookup<'schema>, SchemaLookupError<'coord, 'schema>> {
+    ) -> Result<Option<TypeAttributeLookup<'schema>>, SchemaLookupError<'coord, 'schema>> {
         Self::lookup_ref(&self.ty, &self.attribute, schema)
     }
 
     /// Look up this field definition in a schema. If the attribute does not refer to an object or
     /// interface field, returns `SchemaLookupError::InvalidType`.
+    ///
+    /// Returns `Ok(None)` if the object or interface type does not define this field.
     pub fn lookup_field<'coord, 'schema>(
         &'coord self,
         schema: &'schema Schema,
-    ) -> Result<&'schema Component<FieldDefinition>, SchemaLookupError<'coord, 'schema>> {
-        let ty = TypeCoordinate::lookup_ref(&self.ty, schema)?;
-        match ty {
-            ExtendedType::Object(object) => object
-                .fields
-                .get(&self.attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(&self.attribute)),
-            ExtendedType::Interface(interface) => interface
-                .fields
-                .get(&self.attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(&self.attribute)),
-            _ => Err(SchemaLookupError::InvalidType(ty)),
-        }
+    ) -> Result<Option<&'schema Component<FieldDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
+        Self::lookup_field_ref(&self.ty, &self.attribute, schema)
     }
 
     /// Look up this input field definition in a schema. If the attribute does not refer to an
     /// input field, returns `SchemaLookupError::InvalidType`.
+    ///
+    /// Returns `Ok(None)` if the input object type does not define this field.
     pub fn lookup_input_field<'coord, 'schema>(
         &'coord self,
         schema: &'schema Schema,
-    ) -> Result<&'schema Component<InputValueDefinition>, SchemaLookupError<'coord, 'schema>> {
-        let ty = TypeCoordinate::lookup_ref(&self.ty, schema)?;
+    ) -> Result<Option<&'schema Component<InputValueDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
+        let ty = TypeCoordinate::lookup_required(&self.ty, schema)?;
         match ty {
-            ExtendedType::InputObject(object) => object
-                .fields
-                .get(&self.attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(&self.attribute)),
+            ExtendedType::InputObject(object) => Ok(object.fields.get(&self.attribute)),
             _ => Err(SchemaLookupError::InvalidType(ty)),
         }
     }
 
     /// Look up this enum value definition in a schema. If the attribute does not refer to an
     /// enum, returns `SchemaLookupError::InvalidType`.
+    ///
+    /// Returns `Ok(None)` if the enum type does not define this value.
     pub fn lookup_enum_value<'coord, 'schema>(
         &'coord self,
         schema: &'schema Schema,
-    ) -> Result<&'schema Component<EnumValueDefinition>, SchemaLookupError<'coord, 'schema>> {
-        let ty = TypeCoordinate::lookup_ref(&self.ty, schema)?;
+    ) -> Result<Option<&'schema Component<EnumValueDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
+        let ty = TypeCoordinate::lookup_required(&self.ty, schema)?;
         match ty {
-            ExtendedType::Enum(enum_) => enum_
-                .values
-                .get(&self.attribute)
-                .ok_or(SchemaLookupError::MissingAttribute(&self.attribute)),
+            ExtendedType::Enum(enum_) => Ok(enum_.values.get(&self.attribute)),
             _ => Err(SchemaLookupError::InvalidType(ty)),
         }
     }
@@ -414,20 +413,22 @@ impl FieldArgumentCoordinate {
         field: &'coord Name,
         argument: &'coord Name,
         schema: &'schema Schema,
-    ) -> Result<&'schema Node<InputValueDefinition>, SchemaLookupError<'coord, 'schema>> {
-        match TypeAttributeCoordinate::lookup_ref(ty, field, schema)? {
-            TypeAttributeLookup::Field(field) => field
-                .argument_by_name(argument)
-                .ok_or(SchemaLookupError::MissingArgument(argument)),
-            _ => Err(SchemaLookupError::InvalidArgumentAttribute(field)),
-        }
+    ) -> Result<Option<&'schema Node<InputValueDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
+        let field = TypeAttributeCoordinate::lookup_field_ref(ty, field, schema)?
+            .ok_or(SchemaLookupError::MissingAttribute(field))?;
+        Ok(field.argument_by_name(argument))
     }
 
     /// Look up this argument definition in a schema.
+    ///
+    /// Returns `Ok(None)` if the field exists on an object or interface type, but does not define
+    /// this argument.
     pub fn lookup<'coord, 'schema>(
         &'coord self,
         schema: &'schema Schema,
-    ) -> Result<&'schema Node<InputValueDefinition>, SchemaLookupError<'coord, 'schema>> {
+    ) -> Result<Option<&'schema Node<InputValueDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
         Self::lookup_ref(&self.ty, &self.field, &self.argument, schema)
     }
 }
@@ -460,22 +461,24 @@ impl DirectiveCoordinate {
         }
     }
 
-    fn lookup_ref<'coord, 'schema>(
+    fn lookup_required<'coord, 'schema>(
         directive: &'coord Name,
         schema: &'schema Schema,
     ) -> Result<&'schema Node<DirectiveDefinition>, SchemaLookupError<'coord, 'schema>> {
         schema
             .directive_definitions
             .get(directive)
-            .ok_or(SchemaLookupError::MissingType(directive))
+            .ok_or(SchemaLookupError::MissingDirective(directive))
     }
 
     /// Look up this directive in a schema.
-    pub fn lookup<'coord, 'schema>(
-        &'coord self,
+    ///
+    /// Returns `None` if the directive does not exist.
+    pub fn lookup<'schema>(
+        &self,
         schema: &'schema Schema,
-    ) -> Result<&'schema Node<DirectiveDefinition>, SchemaLookupError<'coord, 'schema>> {
-        Self::lookup_ref(&self.directive, schema)
+    ) -> Option<&'schema Node<DirectiveDefinition>> {
+        schema.directive_definitions.get(&self.directive)
     }
 }
 
@@ -510,17 +513,20 @@ impl DirectiveArgumentCoordinate {
         directive: &'coord Name,
         argument: &'coord Name,
         schema: &'schema Schema,
-    ) -> Result<&'schema Node<InputValueDefinition>, SchemaLookupError<'coord, 'schema>> {
-        DirectiveCoordinate::lookup_ref(directive, schema)?
-            .argument_by_name(argument)
-            .ok_or(SchemaLookupError::MissingArgument(argument))
+    ) -> Result<Option<&'schema Node<InputValueDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
+        let directive = DirectiveCoordinate::lookup_required(directive, schema)?;
+        Ok(directive.argument_by_name(argument))
     }
 
     /// Look up this directive argument in a schema.
+    ///
+    /// Returns `Ok(None)` if the directive exists, but does not define this argument.
     pub fn lookup<'coord, 'schema>(
         &'coord self,
         schema: &'schema Schema,
-    ) -> Result<&'schema Node<InputValueDefinition>, SchemaLookupError<'coord, 'schema>> {
+    ) -> Result<Option<&'schema Node<InputValueDefinition>>, SchemaLookupError<'coord, 'schema>>
+    {
         Self::lookup_ref(&self.directive, &self.argument, schema)
     }
 }
@@ -591,21 +597,26 @@ impl<'schema> From<&'schema Node<InputValueDefinition>> for SchemaCoordinateLook
 
 impl SchemaCoordinate {
     /// Look up this coordinate in a schema.
+    ///
+    /// Returns `Ok(None)` if the leaf schema element does not exist, and `Err(...)` if a non-leaf
+    /// part of the coordinate does not exist or has the wrong kind.
     pub fn lookup<'coord, 'schema>(
         &'coord self,
         schema: &'schema Schema,
-    ) -> Result<SchemaCoordinateLookup<'schema>, SchemaLookupError<'coord, 'schema>> {
+    ) -> Result<Option<SchemaCoordinateLookup<'schema>>, SchemaLookupError<'coord, 'schema>> {
         match self {
-            SchemaCoordinate::Type(coordinate) => coordinate.lookup(schema).map(Into::into),
+            SchemaCoordinate::Type(coordinate) => Ok(coordinate.lookup(schema).map(Into::into)),
             SchemaCoordinate::TypeAttribute(coordinate) => {
-                coordinate.lookup(schema).map(Into::into)
+                coordinate.lookup(schema).map(|item| item.map(Into::into))
             }
             SchemaCoordinate::FieldArgument(coordinate) => {
-                coordinate.lookup(schema).map(Into::into)
+                coordinate.lookup(schema).map(|item| item.map(Into::into))
             }
-            SchemaCoordinate::Directive(coordinate) => coordinate.lookup(schema).map(Into::into),
+            SchemaCoordinate::Directive(coordinate) => {
+                Ok(coordinate.lookup(schema).map(Into::into))
+            }
             SchemaCoordinate::DirectiveArgument(coordinate) => {
-                coordinate.lookup(schema).map(Into::into)
+                coordinate.lookup(schema).map(|item| item.map(Into::into))
             }
         }
     }
