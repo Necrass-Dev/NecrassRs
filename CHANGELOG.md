@@ -48,6 +48,16 @@ To be released.
     change for code outside the crate that constructs `VariableDefinition`
     with a struct expression or destructures it exhaustively; add
     `description: None` (or `..` in patterns) when upgrading.  [[#124]]
+ -  Changed schema coordinate lookup methods in `coordinate` to return
+    `Ok(None)` (or `None` for `TypeCoordinate::lookup` and
+    `DirectiveCoordinate::lookup`) when the leaf schema element does not
+    exist, matching GraphQL September 2026.  `SchemaLookupError` now reports
+    a missing non-leaf directive as `MissingDirective`, reports a non-object/
+    non-interface type on `FieldArgumentCoordinate::lookup` as `InvalidType`,
+    and removes the unreachable `MissingArgument` and
+    `InvalidArgumentAttribute` variants.  Update callers of `lookup*` methods
+    to handle `Option` and any matches on the removed error variants.  This
+    is a breaking change.  [[#139]]
  -  Changed schema validation to reject a field marked `@deprecated` that
     implements an interface field that is not deprecated, as GraphQL
     September 2026 requires.  A schema with `interface I { f: Int }` and
@@ -77,6 +87,7 @@ To be released.
 
 [#107]: https://github.com/Necrass-Dev/NecrassRs/issues/107
 [#124]: https://github.com/Necrass-Dev/NecrassRs/issues/124
+[#139]: https://github.com/Necrass-Dev/NecrassRs/issues/139
 
 ### reed-parser
 
