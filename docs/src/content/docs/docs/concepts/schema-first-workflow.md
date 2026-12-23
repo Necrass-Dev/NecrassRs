@@ -71,7 +71,7 @@ does not define its type or create it.
   between subscription events.
 
 The [Tutorial](/docs/tutorial/) adds an application Context to a server, and the
-[Personnel Management System](/docs/personnel-management/#6-protect-nullable-files-with-context)
+[Personnel Management System](/docs/personnel-management/#5-protect-nullable-files-with-context)
 uses it to protect a field.
 
 ## Evolving the schema
