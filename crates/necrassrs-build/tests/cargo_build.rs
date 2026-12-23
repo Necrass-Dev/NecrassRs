@@ -137,8 +137,8 @@ fn collision_rendering_compiles_sdl_names_and_keyword_boundaries() {
     );
     consumer.bootstrap();
     let source = fs::read_to_string(consumer.resolvers()).unwrap();
-    assert!(source.contains("fields::user::r#type"));
-    assert!(source.contains("fields::User::r#gen"));
+    assert!(source.contains("pub r#type:"));
+    assert!(source.contains("pub r#gen:"));
     assert!(source.contains("crate::generated::types::r#type"));
     consumer.schema(&fs::read_to_string(consumer.directory.join("schema/schema.graphql")).unwrap());
     assert_success(&consumer.build());
@@ -646,16 +646,11 @@ fn composite_resolvers_are_created_preserved_and_execute() {
             _ => None,
         })
         .unwrap()
-        .block = syn::parse_quote!({ Ok(User) });
-    field_resolver(&mut ast, "User", "name")
-        .items
-        .iter_mut()
-        .find_map(|item| match item {
-            ImplItem::Fn(method) if method.sig.ident == "resolve" => Some(method),
-            _ => None,
+        .block = syn::parse_quote!({
+        Ok(User {
+            name: String::from("Sheri"),
         })
-        .unwrap()
-        .block = syn::parse_quote!({ Ok(String::from("Sheri")) });
+    });
     fs::write(consumer.resolvers(), ast.to_token_stream().to_string()).unwrap();
     let source = fs::read(consumer.resolvers()).unwrap();
 
@@ -693,14 +688,158 @@ fn composite_synchronization_supports_wrappers_and_abstract_types() {
     consumer.bootstrap();
 
     let mut ast = consumer.ast();
-    for (object, field) in [
-        ("Query", "node"),
-        ("Query", "results"),
-        ("User", "name"),
-        ("Organization", "name"),
-    ] {
+    for (object, field) in [("Query", "node"), ("Query", "results")] {
         field_resolver(&mut ast, object, field);
     }
+    let source = fs::read_to_string(consumer.resolvers()).unwrap();
+    assert!(!source.contains("fields::User::name"));
+    assert!(!source.contains("fields::Organization::name"));
+    assert!(source.contains("pub struct User"));
+    assert!(source.contains("pub struct Organization"));
+    assert!(source.contains("pub name: String,"));
+}
+
+#[test]
+fn stored_fields_bootstrap_sync_and_execute_with_selection_and_stored_wrapper() {
+    let sdl = "type Operator { id: ID! codename: String! } type Query { operator(codename: String!): Operator }";
+    let consumer = Consumer::new(sdl);
+    consumer.bootstrap();
+
+    let initial = fs::read_to_string(consumer.resolvers()).unwrap();
+    assert!(initial.contains("pub struct Operator"), "{initial}");
+    assert!(initial.contains("pub id: necrassrs::Id,"), "{initial}");
+    assert!(initial.contains("pub codename: String,"), "{initial}");
+    assert!(initial.contains("fields::Query::operator"), "{initial}");
+    assert!(!initial.contains("fields::Operator::id"), "{initial}");
+    assert!(!initial.contains("fields::Operator::codename"), "{initial}");
+
+    let edited = initial
+        .replace(
+            "pub id: necrassrs::Id,",
+            "pub id: necrassrs::Stored<necrassrs::Id>,\n    #[allow(dead_code)]\n    internal_tag: String,",
+        )
+        .replace("_args:", "args:")
+        .replace(
+            "::core::unimplemented!()",
+            r#"{
+                let id = if args.codename == "omit" {
+                    necrassrs::Stored::Unselected
+                } else if args.selection().contains::<crate::generated::fields::Operator::id>() {
+                    if args.codename == "fail" {
+                        necrassrs::Stored::Error(
+                            necrassrs::ResolverError::new("Operator id unavailable")
+                                .with_extension("code", "NO_ID"),
+                        )
+                    } else {
+                        necrassrs::Stored::Value(necrassrs::Id::from("op-42"))
+                    }
+                } else {
+                    necrassrs::Stored::Unselected
+                };
+                Ok(Some(self::Operator {
+                    id,
+                    internal_tag: String::from("keep"),
+                    codename: args.codename,
+                }))
+            }"#, 
+        );
+    fs::write(consumer.resolvers(), &edited).unwrap();
+    consumer.schema(sdl);
+    let build = consumer.build();
+    assert_success(&build);
+    assert_eq!(fs::read_to_string(consumer.resolvers()).unwrap(), edited);
+
+    let executable = messages(&build)
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .expect("Cargo must report the consumer executable");
+
+    // 1. Unselected id does not fail.
+    let r1 = Command::new(&executable)
+        .arg("{ operator(codename: \"Reed\") { codename } }")
+        .output()
+        .unwrap();
+    assert_success(&r1);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&r1.stdout).unwrap(),
+        serde_json::json!({ "data": { "operator": { "codename": "Reed" } } }),
+    );
+
+    // 2. Stored::Error propagates null with extensions.
+    let r2 = Command::new(&executable)
+        .arg("{ operator(codename: \"fail\") { id codename } }")
+        .output()
+        .unwrap();
+    assert_success(&r2);
+    let v2 = serde_json::from_slice::<serde_json::Value>(&r2.stdout).unwrap();
+    assert_eq!(v2["data"], serde_json::json!({ "operator": null }));
+    assert_eq!(
+        v2["errors"][0]["path"],
+        serde_json::json!(["operator", "id"])
+    );
+    assert_eq!(
+        v2["errors"][0]["extensions"],
+        serde_json::json!({ "code": "NO_ID" })
+    );
+
+    // 3. Stored::Unselected read for selected field errors without panicking.
+    let r3 = Command::new(&executable)
+        .arg("{ operator(codename: \"omit\") { id codename } }")
+        .output()
+        .unwrap();
+    assert_success(&r3);
+    let v3 = serde_json::from_slice::<serde_json::Value>(&r3.stdout).unwrap();
+    assert_eq!(v3["data"], serde_json::json!({ "operator": null }));
+    assert_eq!(
+        v3["errors"][0]["path"],
+        serde_json::json!(["operator", "id"])
+    );
+}
+
+#[test]
+fn stored_to_resolver_transition_breaks_struct_literal_and_resolver_to_stored_rejects_edited_body()
+{
+    let consumer = Consumer::new(
+        "type Operator { id: ID! codename: String! } type Query { operator: Operator }",
+    );
+    consumer.bootstrap();
+    let edited = fs::read_to_string(consumer.resolvers()).unwrap().replace(
+        "::core::unimplemented!()",
+        "Ok(Some(self::Operator { id: necrassrs::Id::from(\"1\"), codename: String::from(\"Reed\") }))",
+    );
+    fs::write(consumer.resolvers(), &edited).unwrap();
+    assert_success(&consumer.build());
+
+    // Stored -> resolver-backed removes struct field and adds stub; old struct literal fails compilation.
+    consumer.schema("type Operator { id: ID! codename(upper: Boolean): String! } type Query { operator: Operator }");
+    let failed_compile = consumer.build();
+    assert!(!failed_compile.status.success());
+    let after_sync = fs::read_to_string(consumer.resolvers()).unwrap();
+    assert!(!after_sync.contains("pub codename:"), "{after_sync}");
+    assert!(
+        after_sync.contains("fields::Operator::codename"),
+        "{after_sync}"
+    );
+
+    // Edit the new resolver body, then revert SDL to stored -> build stops before writing.
+    let edited_resolver = after_sync
+        .replace(", codename: String::from(\"Reed\")", "")
+        .replace("::core::unimplemented!()", "Ok(String::from(\"Reed\"))");
+    fs::write(consumer.resolvers(), &edited_resolver).unwrap();
+    assert_success(&consumer.build());
+
+    consumer
+        .schema("type Operator { id: ID! codename: String! } type Query { operator: Operator }");
+    let rejected = consumer.build();
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("Operator.codename") && stderr.contains("struct Operator"),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(consumer.resolvers()).unwrap(),
+        edited_resolver
+    );
 }
 
 #[test]

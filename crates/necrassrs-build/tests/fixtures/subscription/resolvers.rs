@@ -15,6 +15,7 @@ pub struct Feed;
 pub struct Order {
     pub id: Id,
     pub status: crate::generated::types::Status,
+    pub label: String,
 }
 pub struct Notice {
     pub text: String,
@@ -63,6 +64,7 @@ impl necrassrs::Subscriber<crate::generated::fields::Feed::orderChanged, AppCont
             GraphQLInput::Undefined | GraphQLInput::Null
         ));
         let id = args.filter.id;
+        let label = context.label.clone();
         let events = args
             .filter
             .states
@@ -71,6 +73,7 @@ impl necrassrs::Subscriber<crate::generated::fields::Feed::orderChanged, AppCont
                 SourceEvent::Value(Order {
                     id: id.clone(),
                     status,
+                    label: label.clone(),
                 })
             })
             .collect::<Vec<_>>();
@@ -84,17 +87,19 @@ impl necrassrs::Subscriber<crate::generated::fields::Feed::orderChanged, AppCont
 }
 
 impl necrassrs::Subscriber<crate::generated::fields::Feed::updates, AppContext> for Feed {
-    type Output = crate::generated::types::Update<Order, Notice>;
+    type Output = crate::generated::types::Update;
     async fn resolve<'a>(
         &'a self,
         context: &'a AppContext,
         _: crate::generated::types::Feed::updates::Args,
     ) -> Result<SourceStream<'a, Self::Output>, ResolverError> {
         context.creates.fetch_add(1, Ordering::SeqCst);
+        let label = context.label.clone();
         Ok(SourceStream::from_stream(stream::iter([
             SourceEvent::Value(crate::generated::types::Update::Order(Order {
                 id: Id::from("42"),
                 status: crate::generated::types::Status::PAID,
+                label,
             })),
             SourceEvent::Value(crate::generated::types::Update::Notice(Notice {
                 text: "Delivered".into(),
@@ -115,46 +120,5 @@ impl necrassrs::Subscriber<crate::generated::fields::Feed::count, AppContext> fo
             SourceEvent::Value(1),
             SourceEvent::Value(2),
         ])))
-    }
-}
-
-impl necrassrs::Resolver<crate::generated::fields::Order::id, AppContext> for Order {
-    type Output = Id;
-    async fn resolve(
-        &self,
-        _: &AppContext,
-        _: crate::generated::types::Order::id::Args,
-    ) -> Result<Self::Output, ResolverError> {
-        Ok(self.id.clone())
-    }
-}
-impl necrassrs::Resolver<crate::generated::fields::Order::status, AppContext> for Order {
-    type Output = crate::generated::types::Status;
-    async fn resolve(
-        &self,
-        _: &AppContext,
-        _: crate::generated::types::Order::status::Args,
-    ) -> Result<Self::Output, ResolverError> {
-        Ok(self.status.clone())
-    }
-}
-impl necrassrs::Resolver<crate::generated::fields::Order::label, AppContext> for Order {
-    type Output = String;
-    async fn resolve(
-        &self,
-        context: &AppContext,
-        _: crate::generated::types::Order::label::Args,
-    ) -> Result<Self::Output, ResolverError> {
-        Ok(context.label.clone())
-    }
-}
-impl necrassrs::Resolver<crate::generated::fields::Notice::text, AppContext> for Notice {
-    type Output = String;
-    async fn resolve(
-        &self,
-        _: &AppContext,
-        _: crate::generated::types::Notice::text::Args,
-    ) -> Result<Self::Output, ResolverError> {
-        Ok(self.text.clone())
     }
 }
