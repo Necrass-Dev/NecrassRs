@@ -2,6 +2,7 @@ mod clause_inventory;
 mod conformance;
 mod coordinate;
 mod defaults;
+mod directive_sdl_filter;
 mod error_formatting;
 mod executable;
 mod extensions;

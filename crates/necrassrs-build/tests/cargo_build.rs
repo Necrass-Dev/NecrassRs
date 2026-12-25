@@ -10,6 +10,8 @@ use syn::{
     spanned::Spanned,
 };
 
+#[path = "cases/directives.rs"]
+mod directives;
 #[path = "cases/subscriptions.rs"]
 mod subscriptions;
 

@@ -38,7 +38,7 @@ export default defineConfig({
           items: [
             {
               label: "Schema & Resolvers",
-              items: ["docs/custom-scalars", "docs/resolver-files"],
+              items: ["docs/custom-scalars", "docs/directives", "docs/resolver-files"],
             },
             {
               label: "Serving",

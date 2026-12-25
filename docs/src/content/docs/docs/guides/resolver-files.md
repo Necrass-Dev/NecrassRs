@@ -119,6 +119,19 @@ private module name without changing the public path.
 See [Custom Scalars](/docs/custom-scalars/) for the generated scaffold and the
 input and output conversion contract.
 
+## Directive modules
+
+When a schema applies custom runtime directives on `FIELD_DEFINITION`,
+synchronization creates `src/resolvers/directives.rs` and declares
+`pub mod directives;` in `src/resolvers.rs`. Each runtime directive receives a
+struct and an `unimplemented!()` `FieldDirective` stub.
+
+Synchronization appends new directive stubs without rewriting edited
+implementations. Removing a directive from SDL deletes its stub and struct
+only when untouched; removing an edited directive stops synchronization before
+writing. See [Schema Directives](/docs/directives/) for the middleware contract
+and dispatcher wiring.
+
 ## Use conventional Rust modules
 
 Resolver discovery recursively follows ordinary `mod <NAME>;` declarations and

@@ -48,7 +48,11 @@ together with `errors` that carry the field's response path and locations.
 | `is_execution_error()`       | Execution produced one or more field errors            |
 
 Resolvers return `ResolverError` for application failures. Its message and
-optional extensions become an execution error at that field. Argument coercion
+optional extensions become an execution error at that field. Custom
+`FIELD_DEFINITION` directives wrap field resolution in SDL order (outermost
+first) and may short-circuit with `ResolverError`, which follows the same path
+and null-propagation rules; on subscription root fields they wrap source-stream
+creation rather than individual events. Argument coercion
 failures, result conversion failures, `Stored::Error`, and reading
 `Stored::Unselected` for a selected stored field are execution errors at the
 same position.

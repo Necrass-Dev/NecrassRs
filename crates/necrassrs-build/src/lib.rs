@@ -50,7 +50,10 @@ use reed_compiler::Schema;
 use std::path::{Path, PathBuf};
 
 pub mod codegen;
+mod directives;
 mod sync;
+
+pub use directives::DirectiveConfig;
 
 /// Generates `OUT_DIR/necrassrs.rs` from `.graphql` files recursively discovered
 /// under `schema_dir`, sorted by path. Symbolic-link entries are skipped.
@@ -81,23 +84,101 @@ mod sync;
 ///
 /// See the [crate documentation](crate) for build-script setup.
 pub fn build(schema_dir: impl AsRef<Path>) -> Result<(), BuildError> {
-    let out_dir = std::env::var("OUT_DIR").map_err(|source| BuildError::Environment {
-        variable: "OUT_DIR",
-        source,
-    })?;
-    let manifest_dir =
-        std::env::var("CARGO_MANIFEST_DIR").map_err(|source| BuildError::Environment {
-            variable: "CARGO_MANIFEST_DIR",
+    Builder::new(schema_dir).build()
+}
+
+/// Configures SDL code generation and resolver synchronization for Cargo builds.
+#[derive(Debug, Clone)]
+pub struct Builder {
+    schema_dir: PathBuf,
+    directives: DirectiveConfig,
+}
+
+impl Builder {
+    /// Creates a builder targeting `.graphql` files under `schema_dir`.
+    pub fn new(schema_dir: impl AsRef<Path>) -> Self {
+        Self {
+            schema_dir: schema_dir.as_ref().to_path_buf(),
+            directives: DirectiveConfig::default(),
+        }
+    }
+
+    /// Marks a custom directive as annotation-only (kept in SDL, no runtime implementation).
+    pub fn annotation_directive(mut self, name: impl Into<String>) -> Self {
+        self.directives.annotation_directives.insert(name.into());
+        self
+    }
+
+    /// Marks multiple custom directives as annotation-only.
+    pub fn annotation_directives<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.directives
+            .annotation_directives
+            .extend(names.into_iter().map(Into::into));
+        self
+    }
+
+    /// Marks a custom directive as codegen-only (stripped from `generated::SDL`, no runtime implementation).
+    pub fn codegen_directive(mut self, name: impl Into<String>) -> Self {
+        self.directives.codegen_directives.insert(name.into());
+        self
+    }
+
+    /// Marks multiple custom directives as codegen-only.
+    pub fn codegen_directives<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.directives
+            .codegen_directives
+            .extend(names.into_iter().map(Into::into));
+        self
+    }
+
+    /// Runs validation, code generation, and resolver/directive synchronization.
+    pub fn build(self) -> Result<(), BuildError> {
+        self.directives
+            .validate()
+            .map_err(BuildError::Configuration)?;
+        let out_dir = std::env::var("OUT_DIR").map_err(|source| BuildError::Environment {
+            variable: "OUT_DIR",
             source,
         })?;
-    build_at(
-        schema_dir.as_ref(),
-        Path::new(&out_dir),
-        Path::new(&manifest_dir),
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").map_err(|source| BuildError::Environment {
+                variable: "CARGO_MANIFEST_DIR",
+                source,
+            })?;
+        build_at_with_config(
+            &self.schema_dir,
+            Path::new(&out_dir),
+            Path::new(&manifest_dir),
+            &self.directives,
+        )
+    }
+}
+
+#[allow(dead_code)]
+fn build_at(schema_dir: &Path, out_dir: &Path, manifest_dir: &Path) -> Result<(), BuildError> {
+    build_at_with_config(
+        schema_dir,
+        out_dir,
+        manifest_dir,
+        &DirectiveConfig::default(),
     )
 }
 
-fn build_at(schema_dir: &Path, out_dir: &Path, manifest_dir: &Path) -> Result<(), BuildError> {
+fn build_at_with_config(
+    schema_dir: &Path,
+    out_dir: &Path,
+    manifest_dir: &Path,
+    directives: &DirectiveConfig,
+) -> Result<(), BuildError> {
+    directives.validate().map_err(BuildError::Configuration)?;
     let mut paths = schema_paths(schema_dir)?;
 
     // Keep generated output deterministic for the same inputs.
@@ -120,7 +201,8 @@ fn build_at(schema_dir: &Path, out_dir: &Path, manifest_dir: &Path) -> Result<()
         .map_err(|error| BuildError::Schema(error.errors))?
         .validate()
         .map_err(|error| BuildError::Schema(error.errors))?;
-    let generated = codegen::generate(&schema).map_err(BuildError::Codegen)?;
+    let generated =
+        codegen::generate_with_config(&schema, directives).map_err(BuildError::Codegen)?;
     let output = out_dir.join("necrassrs.rs");
     std::fs::write(&output, generated).map_err(|source| BuildError::Io {
         path: output,
@@ -129,7 +211,7 @@ fn build_at(schema_dir: &Path, out_dir: &Path, manifest_dir: &Path) -> Result<()
 
     let resolver_path = manifest_dir.join("src/resolvers.rs");
 
-    sync::synchronize(&schema, &resolver_path)
+    sync::synchronize_with_config(&schema, &resolver_path, directives)
 }
 
 fn schema_paths(directory: &Path) -> Result<Vec<PathBuf>, BuildError> {
@@ -241,6 +323,8 @@ pub enum BuildError {
     Schema(reed_compiler::validation::DiagnosticList),
     /// A valid GraphQL schema uses an unsupported generation feature.
     Codegen(codegen::CodegenError),
+    /// Invalid build configuration.
+    Configuration(String),
     /// Existing or synchronized resolver source could not be parsed or reconciled.
     ResolverSource {
         /// Resolver implementation file.
@@ -262,6 +346,7 @@ impl std::fmt::Display for BuildError {
             Self::Io { path, source } => write!(formatter, "{}: {source}", EscapedPath(path)),
             Self::Schema(diagnostics) => std::fmt::Display::fmt(diagnostics, formatter),
             Self::Codegen(error) => std::fmt::Display::fmt(error, formatter),
+            Self::Configuration(message) => formatter.write_str(message),
             Self::ResolverSource { path, source } => {
                 write!(formatter, "{}: {source}", EscapedPath(path))
             }
@@ -276,6 +361,7 @@ impl std::error::Error for BuildError {
             Self::Io { source, .. } => Some(source),
             Self::Schema(_) => None,
             Self::Codegen(error) => Some(error),
+            Self::Configuration(_) => None,
             Self::ResolverSource { source, .. } => Some(source),
         }
     }

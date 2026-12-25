@@ -39,17 +39,37 @@ use reed_compiler::{
 /// # Ok::<(), necrassrs_build::codegen::CodegenError>(())
 /// ```
 pub fn generate(schema: &Valid<Schema>) -> Result<String, CodegenError> {
+    generate_with_config(schema, &crate::directives::DirectiveConfig::default())
+}
+
+/// Generates Rust contracts and dispatchers using the provided directive configuration.
+pub fn generate_with_config(
+    schema: &Valid<Schema>,
+    config: &crate::directives::DirectiveConfig,
+) -> Result<String, CodegenError> {
+    let runtime_directives = crate::directives::collect_runtime_directives(schema, config)?;
     let types = generate_types(schema)?;
     let fields = generate_fields(schema);
+    let directives = crate::directives::generate_directives_module(schema, &runtime_directives)?;
     let resolvers = generate_resolvers(schema)?;
-    let dispatch = generate_dispatch(schema)?;
-    let sdl = schema.to_string();
+    let dispatch = generate_dispatch(schema, config, &runtime_directives)?;
+    let sdl = if config.codegen_directives.is_empty() {
+        schema.to_string()
+    } else {
+        let excluded: Vec<&str> = config
+            .codegen_directives
+            .iter()
+            .map(String::as_str)
+            .collect();
+        schema.to_sdl_without_directives(&excluded)
+    };
 
     Ok(quote! {
         pub const SDL: &str = #sdl;
 
         #types
         #fields
+        #directives
         #resolvers
         #dispatch
     }
@@ -132,7 +152,7 @@ fn kosaraju(graph: &[Vec<usize>]) -> Vec<usize> {
     components
 }
 
-fn boxed_input_fields(
+pub(crate) fn boxed_input_fields(
     schema: &Valid<Schema>,
 ) -> std::collections::HashSet<(reed_compiler::Name, reed_compiler::Name)> {
     use std::collections::{HashMap, HashSet};
@@ -801,15 +821,25 @@ fn named_composite_output_value(
     name: &NamedType,
     value: &TokenStream,
     root_types: &[&str],
+    has_directives: bool,
 ) -> Option<TokenStream> {
     match schema.types.get(name)? {
         ExtendedType::Object(_) if !root_types.contains(&name.as_str()) => {
             let variant = object_variant_ident(name.as_str());
-            Some(quote! {
-                ::necrassrs::ResolvedValue::Object(Box::new(
-                    ObjectValue::#variant(#value)
-                ))
-            })
+            if has_directives {
+                Some(quote! {
+                    ::necrassrs::ResolvedValue::Object(Box::new(ObjectValue {
+                        inner: ObjectValueInner::#variant(#value),
+                        directives: ::std::sync::Arc::clone(&__object_directives),
+                    }))
+                })
+            } else {
+                Some(quote! {
+                    ::necrassrs::ResolvedValue::Object(Box::new(
+                        ObjectValue::#variant(#value)
+                    ))
+                })
+            }
         }
         ExtendedType::Interface(_) | ExtendedType::Union(_) => {
             let abstract_name = format_ident!("r#{}", rust_name(name.as_str()));
@@ -820,12 +850,22 @@ fn named_composite_output_value(
                         return None;
                     }
                     let variant = object_variant_ident(member);
-                    Some(quote! {
-                        super::types::#abstract_name::#variant(value) =>
-                            ::necrassrs::ResolvedValue::Object(Box::new(
-                                ObjectValue::#variant(value)
-                            ))
-                    })
+                    if has_directives {
+                        Some(quote! {
+                            super::types::#abstract_name::#variant(value) =>
+                                ::necrassrs::ResolvedValue::Object(Box::new(ObjectValue {
+                                    inner: ObjectValueInner::#variant(value),
+                                    directives: ::std::sync::Arc::clone(&__object_directives),
+                                }))
+                        })
+                    } else {
+                        Some(quote! {
+                            super::types::#abstract_name::#variant(value) =>
+                                ::necrassrs::ResolvedValue::Object(Box::new(
+                                    ObjectValue::#variant(value)
+                                ))
+                        })
+                    }
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(quote! {
@@ -843,11 +883,20 @@ fn composite_output_value(
     ty: &Type,
     value: &TokenStream,
     root_types: &[&str],
+    has_directives: bool,
 ) -> Option<TokenStream> {
     match ty {
-        Type::NonNullNamed(name) => named_composite_output_value(schema, name, value, root_types),
+        Type::NonNullNamed(name) => {
+            named_composite_output_value(schema, name, value, root_types, has_directives)
+        }
         Type::Named(name) => {
-            let output = named_composite_output_value(schema, name, &quote! { value }, root_types)?;
+            let output = named_composite_output_value(
+                schema,
+                name,
+                &quote! { value },
+                root_types,
+                has_directives,
+            )?;
             Some(quote! {
                 match #value {
                     None => ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
@@ -856,7 +905,8 @@ fn composite_output_value(
             })
         }
         Type::NonNullList(item) => {
-            let item = composite_output_value(schema, item, &quote! { item }, root_types)?;
+            let item =
+                composite_output_value(schema, item, &quote! { item }, root_types, has_directives)?;
             Some(quote! {
                 {
                     let mut items = ::std::vec::Vec::new();
@@ -868,7 +918,8 @@ fn composite_output_value(
             })
         }
         Type::List(item) => {
-            let item = composite_output_value(schema, item, &quote! { item }, root_types)?;
+            let item =
+                composite_output_value(schema, item, &quote! { item }, root_types, has_directives)?;
             Some(quote! {
                 match #value {
                     None => ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
@@ -888,6 +939,8 @@ fn composite_output_value(
 fn generate_object_dispatcher(
     schema: &Valid<Schema>,
     root_types: &[&str],
+    config: &crate::directives::DirectiveConfig,
+    has_directives: bool,
 ) -> Result<(TokenStream, Vec<TokenStream>), CodegenError> {
     let object_names = non_root_object_names(schema, root_types);
     let object_types = object_names
@@ -921,6 +974,13 @@ fn generate_object_dispatcher(
             let field_name = format_ident!("r#{}", rust_name(graphql_field_name));
             let field_type = quote! { super::fields::#object_name::#field_name };
             let coordinate = format!("{graphql_type_name}.{graphql_field_name}");
+            let applied_directives =
+                crate::directives::field_runtime_directives(&field.directives, config);
+            let variant_enum = if has_directives {
+                quote! { ObjectValueInner }
+            } else {
+                quote! { ObjectValue }
+            };
             if is_stored_field(schema, graphql_type_name, field, root_types) {
                 let stored_type = resolver_return_type(
                     schema,
@@ -929,34 +989,79 @@ fn generate_object_dispatcher(
                     &field.ty,
                     &quote! { super::types },
                 )?;
-                let conversion = output_value_ref(
-                    schema,
-                    &field.ty,
-                    &quote! { value },
-                    &coordinate,
-                    &quote! { super::types },
-                )
-                .ok_or_else(|| {
-                    CodegenError::new(
-                        format!("Unsupported result type at {coordinate}: {}", field.ty),
+                if applied_directives.is_empty() {
+                    let conversion = output_value_ref(
                         schema,
-                        field.ty.inner_named_type().location(),
+                        &field.ty,
+                        &quote! { value },
+                        &coordinate,
+                        &quote! { super::types },
                     )
-                })?;
-                branches.push(quote! {
-                    (ObjectValue::#variant(object), #graphql_field_name) => {
-                        match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
-                            ::necrassrs::StoredValueRef::Value(value) => Ok(#conversion),
-                            ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
-                            ::necrassrs::StoredValueRef::Unselected => Ok(
-                                ::necrassrs::unselected_stored_field_error(
-                                    #graphql_type_name,
-                                    #graphql_field_name,
+                    .ok_or_else(|| {
+                        CodegenError::new(
+                            format!("Unsupported result type at {coordinate}: {}", field.ty),
+                            schema,
+                            field.ty.inner_named_type().location(),
+                        )
+                    })?;
+                    branches.push(quote! {
+                        (#variant_enum::#variant(object), #graphql_field_name) => {
+                            match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
+                                ::necrassrs::StoredValueRef::Value(value) => Ok(#conversion),
+                                ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
+                                ::necrassrs::StoredValueRef::Unselected => Ok(
+                                    ::necrassrs::unselected_stored_field_error(
+                                        #graphql_type_name,
+                                        #graphql_field_name,
+                                    ),
                                 ),
-                            ),
+                            }
                         }
-                    }
-                });
+                    });
+                } else {
+                    let conversion = output_value(
+                        schema,
+                        &field.ty,
+                        &quote! { value },
+                        &coordinate,
+                        &quote! { super::types },
+                    )
+                    .ok_or_else(|| {
+                        CodegenError::new(
+                            format!("Unsupported result type at {coordinate}: {}", field.ty),
+                            schema,
+                            field.ty.inner_named_type().location(),
+                        )
+                    })?;
+                    let unselected_msg = format!(
+                        "Parent resolver did not provide a value for field '{graphql_type_name}.{graphql_field_name}'."
+                    );
+                    let inner_body = quote! {
+                        match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
+                            ::necrassrs::StoredValueRef::Value(value) => Ok(value.clone()),
+                            ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
+                            ::necrassrs::StoredValueRef::Unselected => Err(::necrassrs::ResolverError::new(#unselected_msg)),
+                        }
+                    };
+                    let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
+                        schema,
+                        &applied_directives,
+                        &field_type,
+                        &stored_type,
+                        false,
+                        inner_body,
+                        quote! { &self.directives },
+                        &quote! { _context },
+                        &quote! { super::types },
+                    )?;
+                    bounds.extend(dir_bounds);
+                    branches.push(quote! {
+                        (#variant_enum::#variant(object), #graphql_field_name) => {
+                            let value = #wrapped;
+                            Ok(#conversion)
+                        }
+                    });
+                }
                 continue;
             }
             let mapped_argument_names = field
@@ -995,9 +1100,14 @@ fn generate_object_dispatcher(
             }
             let (return_type, conversion) =
                 if let Some(return_type) = composite_output_type(schema, &field.ty, root_types) {
-                    let conversion =
-                        composite_output_value(schema, &field.ty, &quote! { value }, root_types)
-                            .expect("Object output type and conversion must agree");
+                    let conversion = composite_output_value(
+                        schema,
+                        &field.ty,
+                        &quote! { value },
+                        root_types,
+                        has_directives,
+                    )
+                    .expect("Object output type and conversion must agree");
                     (return_type, conversion)
                 } else {
                     let return_type = resolver_return_type(
@@ -1027,17 +1137,51 @@ fn generate_object_dispatcher(
             bounds.push(quote! {
                 #rust_type: ::necrassrs::Resolver<#field_type, C, Output = #return_type>
             });
-            branches.push(quote! {
-                (ObjectValue::#variant(object), #graphql_field_name) => {
-                    let args = super::types::#object_name::#field_name::Args {
-                        #(#arguments)*
-                    };
-                    let value = <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
+            let resolve_expr = if applied_directives.is_empty() {
+                quote! {
+                    <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
                         object,
                         _context,
                         args,
                     )
-                    .await?;
+                    .await?
+                }
+            } else {
+                let inner_body = quote! {
+                    <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
+                        object,
+                        _context,
+                        args,
+                    )
+                    .await
+                };
+                let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
+                    schema,
+                    &applied_directives,
+                    &field_type,
+                    &return_type,
+                    false,
+                    inner_body,
+                    quote! { &self.directives },
+                    &quote! { _context },
+                    &quote! { super::types },
+                )?;
+                bounds.extend(dir_bounds);
+                wrapped
+            };
+            let bind_object_directives =
+                if has_directives && composite_output_name(schema, &field.ty).is_some() {
+                    quote! { let __object_directives = ::std::sync::Arc::clone(&self.directives); }
+                } else {
+                    quote! {}
+                };
+            branches.push(quote! {
+                (#variant_enum::#variant(object), #graphql_field_name) => {
+                    let args = super::types::#object_name::#field_name::Args {
+                        #(#arguments)*
+                    };
+                    let value = #resolve_expr;
+                    #bind_object_directives
                     Ok(#conversion)
                 }
             });
@@ -1050,13 +1194,43 @@ fn generate_object_dispatcher(
     });
     let type_names = object_names.iter().map(|name| {
         let variant = object_variant_ident(name);
-        quote! { Self::#variant(_) => #name }
-    });
-    let generated = quote! {
-        #[allow(dead_code, non_camel_case_types)]
-        enum ObjectValue {
-            #(#variants,)*
+        if has_directives {
+            quote! { ObjectValueInner::#variant(_) => #name }
+        } else {
+            quote! { Self::#variant(_) => #name }
         }
+    });
+    let object_value_decl = if has_directives {
+        quote! {
+            #[allow(dead_code, non_camel_case_types)]
+            enum ObjectValueInner {
+                #(#variants,)*
+            }
+            struct ObjectValue {
+                inner: ObjectValueInner,
+                directives: ::std::sync::Arc<Directives>,
+            }
+        }
+    } else {
+        quote! {
+            #[allow(dead_code, non_camel_case_types)]
+            enum ObjectValue {
+                #(#variants,)*
+            }
+        }
+    };
+    let type_name_match_target = if has_directives {
+        quote! { &self.inner }
+    } else {
+        quote! { self }
+    };
+    let resolve_match_target = if has_directives {
+        quote! { &self.inner }
+    } else {
+        quote! { self }
+    };
+    let generated = quote! {
+        #object_value_decl
 
         impl<C> ::necrassrs::ResolvedObject<C>
             for ObjectValue
@@ -1065,7 +1239,7 @@ fn generate_object_dispatcher(
             #(#bounds,)*
         {
             fn type_name(&self) -> &'static str {
-                match self {
+                match #type_name_match_target {
                     #(#type_names,)*
                 }
             }
@@ -1136,7 +1310,7 @@ fn generate_object_dispatcher(
                 > + ::core::marker::Send + 'a,
             >> {
                 Box::pin(async move {
-                    match (self, coordinate.field) {
+                    match (#resolve_match_target, coordinate.field) {
                         #(#branches,)*
                         _ => Err(::necrassrs::ResolverError::new(::std::format!(
                             "Unknown field {}.{}",
@@ -1152,7 +1326,12 @@ fn generate_object_dispatcher(
     Ok((generated, bounds))
 }
 
-fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, CodegenError> {
+fn generate_dispatch(
+    schema: &Valid<Schema>,
+    config: &crate::directives::DirectiveConfig,
+    runtime_directives: &[crate::directives::RuntimeDirective],
+) -> Result<impl quote::ToTokens, CodegenError> {
+    let has_directives = !runtime_directives.is_empty();
     let query = schema
         .schema_definition
         .query
@@ -1190,7 +1369,8 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
         .iter()
         .map(|(root, _, _)| root.name.as_str())
         .collect::<Vec<_>>();
-    let (object_dispatcher, object_bounds) = generate_object_dispatcher(schema, &root_types)?;
+    let (object_dispatcher, object_bounds) =
+        generate_object_dispatcher(schema, &root_types, config, has_directives)?;
     let mut branches = Vec::new();
     let mut source_branches = Vec::new();
     let mut dispatcher_bounds = object_bounds;
@@ -1244,11 +1424,18 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
             }
 
             let coordinate = format!("{type_name}.{field_name}");
+            let applied_directives =
+                crate::directives::field_runtime_directives(&field.directives, config);
             let (return_type, conversion) =
                 if let Some(return_type) = composite_output_type(schema, &field.ty, &root_types) {
-                    let conversion =
-                        composite_output_value(schema, &field.ty, &quote! { value }, &root_types)
-                            .expect("Object output type and conversion must agree");
+                    let conversion = composite_output_value(
+                        schema,
+                        &field.ty,
+                        &quote! { value },
+                        &root_types,
+                        has_directives,
+                    )
+                    .expect("Object output type and conversion must agree");
                     (return_type, conversion)
                 } else {
                     let return_type = resolver_return_type(
@@ -1275,21 +1462,60 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
                     (return_type, conversion)
                 };
 
+            let bind_object_directives =
+                if has_directives && composite_output_name(schema, &field.ty).is_some() {
+                    quote! { let __object_directives = ::std::sync::Arc::clone(&self.directives); }
+                } else {
+                    quote! {}
+                };
             if subscription.is_some_and(|subscription| subscription.name.as_str() == type_name) {
                 dispatcher_bounds.push(quote! {
                     #generic: ::necrassrs::Subscriber<#field_type, C, Output = #return_type>
                 });
+                let source_expr = if applied_directives.is_empty() {
+                    quote! {
+                        <#generic as ::necrassrs::Subscriber<#field_type, C>>::resolve(
+                            &self.#member,
+                            context,
+                            args,
+                        )
+                        .await?
+                    }
+                } else {
+                    let inner_body = quote! {
+                        <#generic as ::necrassrs::Subscriber<#field_type, C>>::resolve(
+                            sub,
+                            context,
+                            args,
+                        )
+                        .await
+                    };
+                    let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
+                        schema,
+                        &applied_directives,
+                        &field_type,
+                        &return_type,
+                        true,
+                        inner_body,
+                        quote! { &self.directives },
+                        &quote! { context },
+                        &quote! { super::types },
+                    )?;
+                    dispatcher_bounds.extend(dir_bounds);
+                    quote! {
+                        {
+                            let sub = &self.#member;
+                            #wrapped
+                        }
+                    }
+                };
                 source_branches.push(quote! {
                     (#type_name, #field_name) => {
                         let args = super::types::#object_name::#method_name::Args {
                             #(#arguments)*
                         };
-                        let source = <#generic as ::necrassrs::Subscriber<#field_type, C>>::resolve(
-                            &self.#member,
-                            context,
-                            args,
-                        )
-                        .await?;
+                        let source = #source_expr;
+                        #bind_object_directives
                         Ok(source.map_values(move |value| #conversion))
                     }
                 });
@@ -1297,17 +1523,50 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
                 dispatcher_bounds.push(quote! {
                     #generic: ::necrassrs::Resolver<#field_type, C, Output = #return_type>
                 });
+                let resolve_expr = if applied_directives.is_empty() {
+                    quote! {
+                        <#generic as ::necrassrs::Resolver<#field_type, C>>::resolve(
+                            &self.#member,
+                            context,
+                            args,
+                        )
+                        .await?
+                    }
+                } else {
+                    let inner_body = quote! {
+                        <#generic as ::necrassrs::Resolver<#field_type, C>>::resolve(
+                            root,
+                            context,
+                            args,
+                        )
+                        .await
+                    };
+                    let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
+                        schema,
+                        &applied_directives,
+                        &field_type,
+                        &return_type,
+                        false,
+                        inner_body,
+                        quote! { &self.directives },
+                        &quote! { context },
+                        &quote! { super::types },
+                    )?;
+                    dispatcher_bounds.extend(dir_bounds);
+                    quote! {
+                        {
+                            let root = &self.#member;
+                            #wrapped
+                        }
+                    }
+                };
                 branches.push(quote! {
                     (#type_name, #field_name) => {
                         let args = super::types::#object_name::#method_name::Args {
                             #(#arguments)*
                         };
-                        let value = <#generic as ::necrassrs::Resolver<#field_type, C>>::resolve(
-                            &self.#member,
-                            context,
-                            args,
-                        )
-                        .await?;
+                        let value = #resolve_expr;
+                        #bind_object_directives
                         Ok(#conversion)
                     }
                 });
@@ -1445,10 +1704,39 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
             }
         }
     });
-    Ok(quote! {
-        pub mod dispatch {
-            #object_dispatcher
+    let directives_struct = if has_directives {
+        let directive_fields = runtime_directives.iter().map(|d| {
+            let field = format_ident!("r#{}", rust_name(&d.sdl_name));
+            let ty = format_ident!("r#{}", d.struct_name);
+            quote! { pub #field: crate::resolvers::directives::#ty, }
+        });
+        quote! {
+            #[allow(non_snake_case)]
+            pub struct Directives {
+                #(#directive_fields)*
+            }
+        }
+    } else {
+        quote! {}
+    };
+    let dispatcher_struct_and_new = if has_directives {
+        quote! {
+            pub struct SchemaDispatcher<#(#root_generics),*> {
+                #(#root_members: #root_generics,)*
+                directives: ::std::sync::Arc<Directives>,
+            }
 
+            impl<#(#root_generics),*> SchemaDispatcher<#(#root_generics),*> {
+                pub fn new(#(#root_members: #root_generics,)* directives: Directives) -> Self {
+                    Self {
+                        #(#root_members,)*
+                        directives: ::std::sync::Arc::new(directives),
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {
             pub struct SchemaDispatcher<#(#root_generics),*> {
                 #(#root_members: #root_generics,)*
             }
@@ -1458,6 +1746,14 @@ fn generate_dispatch(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Cod
                     Self { #(#root_members,)* }
                 }
             }
+        }
+    };
+    Ok(quote! {
+        pub mod dispatch {
+            #directives_struct
+            #object_dispatcher
+
+            #dispatcher_struct_and_new
 
             impl<C, #(#dispatcher_types),*> ::necrassrs::Dispatcher<C>
                 for SchemaDispatcher<#(#root_generics),*>
@@ -1584,7 +1880,11 @@ pub struct CodegenError {
 }
 
 impl CodegenError {
-    fn new(message: impl Into<String>, schema: &Schema, location: Option<SourceSpan>) -> Self {
+    pub(crate) fn new(
+        message: impl Into<String>,
+        schema: &Schema,
+        location: Option<SourceSpan>,
+    ) -> Self {
         let (source, span) = location
             .and_then(|location| {
                 let source = schema.sources.get(&location.file_id())?;
@@ -1631,7 +1931,11 @@ fn output_type(schema: &Schema, ty: &Type, types_path: &TokenStream) -> Option<T
     }
 }
 
-fn input_type(schema: &Schema, ty: &Type, types_path: &TokenStream) -> Option<TokenStream> {
+pub(crate) fn input_type(
+    schema: &Schema,
+    ty: &Type,
+    types_path: &TokenStream,
+) -> Option<TokenStream> {
     match ty {
         Type::NonNullNamed(name) => named_type(schema, name, types_path),
         Type::Named(name) => {
@@ -6293,10 +6597,14 @@ mod test {
                 "schema.graphql",
             )
             .unwrap_or_else(|error| panic!("{argument_type}: {error}"));
-            let generated = super::generate_dispatch(&schema)
-                .unwrap_or_else(|error| panic!("{argument_type}: {error}"))
-                .to_token_stream()
-                .to_string();
+            let generated = super::generate_dispatch(
+                &schema,
+                &crate::directives::DirectiveConfig::default(),
+                &[],
+            )
+            .unwrap_or_else(|error| panic!("{argument_type}: {error}"))
+            .to_token_stream()
+            .to_string();
 
             for token in *expected {
                 assert!(
@@ -6314,10 +6622,11 @@ mod test {
             "schema.graphql",
         )
         .expect("the test schema must be valid");
-        let generated = super::generate_dispatch(&schema)
-            .expect("nullable arguments must be supported")
-            .to_token_stream()
-            .to_string();
+        let generated =
+            super::generate_dispatch(&schema, &crate::directives::DirectiveConfig::default(), &[])
+                .expect("nullable arguments must be supported")
+                .to_token_stream()
+                .to_string();
 
         for expected in [
             "GraphQLInput :: Undefined",
@@ -6348,10 +6657,14 @@ mod test {
                 "schema.graphql",
             )
             .unwrap_or_else(|error| panic!("{argument_type}: {error}"));
-            let generated = super::generate_dispatch(&schema)
-                .unwrap_or_else(|error| panic!("{argument_type}: {error}"))
-                .to_token_stream()
-                .to_string();
+            let generated = super::generate_dispatch(
+                &schema,
+                &crate::directives::DirectiveConfig::default(),
+                &[],
+            )
+            .unwrap_or_else(|error| panic!("{argument_type}: {error}"))
+            .to_token_stream()
+            .to_string();
 
             assert!(
                 generated.matches("as_array").count() >= list_depth,

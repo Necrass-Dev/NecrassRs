@@ -5,10 +5,25 @@ use crate::ast::OperationType;
 use std::fmt;
 
 impl Schema {
+    /// Serializes this schema as SDL while omitting definitions and applications of the named directives.
+    pub fn to_sdl_without_directives(&self, excluded_directives: &[&str]) -> String {
+        let mut config = crate::ast::serialize::Config::default();
+        config.excluded_directives = excluded_directives;
+        crate::ast::serialize::Serialize { node: self, config }.to_string()
+    }
+
     pub(crate) fn serialize_impl(&self, state: &mut State) -> fmt::Result {
         // TODO: avoid allocating temporary AST nodes?
         // it would ~duplicate large parts of ast/serialize.rs
-        top_level(state, self.to_ast(), |state, def| def.serialize_impl(state))
+        let excluded = state.excluded_directives();
+        let defs = self.to_ast().filter(move |def| {
+            !matches!(
+                def,
+                ast::Definition::DirectiveDefinition(directive)
+                    if excluded.contains(&directive.name.as_str())
+            )
+        });
+        top_level(state, defs, |state, def| def.serialize_impl(state))
     }
 
     pub(crate) fn to_ast(&self) -> impl Iterator<Item = ast::Definition> + '_ {
@@ -316,6 +331,9 @@ fn names(names: &IndexSet<ComponentName>, ext: Option<&ExtensionId>) -> Vec<Name
 impl DirectiveList {
     pub(crate) fn serialize_impl(&self, state: &mut State) -> fmt::Result {
         for directive in self.iter() {
+            if state.excludes_directive(directive.name.as_str()) {
+                continue;
+            }
             state.write(" ")?;
             directive.serialize_impl(state)?;
         }
