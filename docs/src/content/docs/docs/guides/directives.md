@@ -1,13 +1,18 @@
 ---
 title: Schema Directives
-description: Implement custom GraphQL schema directives as typed Rust field middleware and configure annotation-only or codegen-only directives.
+description: Implement custom GraphQL schema directives as typed Rust field middleware and input validators/transformers, and configure annotation-only or codegen-only directives.
 ---
 
-Custom schema directives declared on `FIELD_DEFINITION` in SDL generate typed
-Rust contracts that your application implements. Directives wrap field
-resolution in SDL order, enabling cross-cutting policies such as
-authentication, authorization, auditing, caching, and output transformation
-without repeating checks in every resolver.
+Custom schema directives declared on `FIELD_DEFINITION`, `ARGUMENT_DEFINITION`,
+and `INPUT_FIELD_DEFINITION` in SDL generate typed Rust contracts that your
+application implements:
+
+- **Field directives** (`FIELD_DEFINITION`) wrap field resolution in SDL order
+  for authentication, authorization, auditing, caching, and output
+  transformation.
+- **Input directives** (`ARGUMENT_DEFINITION`, `INPUT_FIELD_DEFINITION`)
+  validate and normalize coerced arguments and input-object fields before field
+  middleware and resolvers run.
 
 Every applied custom directive must be handled explicitly: either as a runtime
 field directive, an annotation-only directive, or a codegen-only directive.
@@ -130,6 +135,13 @@ signature without a `Directives` parameter.
 
 - **Ordering.** Multiple directives on the same field run in SDL order, with
   the first directive outermost.
+- **Input directives.** Input directives implement `necrassrs::InputDirective<D, T, C>`
+  against the exact generated Rust type at the application site (such as
+  `String` or `necrassrs::GraphQLInput<String>`). They run after coercion and
+  defaults, and before the field middleware chain and resolver. Returning `Err`
+  attaches `extensions.inputPath` (when not already set) and skips field
+  middleware and the resolver. Directives on nested, recursive, or list-wrapped
+  input objects run on every occurrence.
 - **Stored fields.** Directives on stored scalar or enum fields keep the field
   as a parent struct field rather than converting it to a `Resolver`. When
   `next.run().await` runs, the generated dispatcher clones the stored value

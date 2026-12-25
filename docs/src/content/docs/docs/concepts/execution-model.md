@@ -49,10 +49,12 @@ together with `errors` that carry the field's response path and locations.
 
 Resolvers return `ResolverError` for application failures. Its message and
 optional extensions become an execution error at that field. Custom
-`FIELD_DEFINITION` directives wrap field resolution in SDL order (outermost
-first) and may short-circuit with `ResolverError`, which follows the same path
-and null-propagation rules; on subscription root fields they wrap source-stream
-creation rather than individual events. Argument coercion
+`ARGUMENT_DEFINITION` and `INPUT_FIELD_DEFINITION` directives run after
+coercion and before field middleware, attaching `extensions.inputPath` on
+rejection. Custom `FIELD_DEFINITION` directives wrap field resolution in SDL
+order (outermost first) and may short-circuit with `ResolverError`, which
+follows the same path and null-propagation rules; on subscription root fields
+they wrap source-stream creation rather than individual events. Argument coercion
 failures, result conversion failures, `Stored::Error`, and reading
 `Stored::Unselected` for a selected stored field are execution errors at the
 same position.

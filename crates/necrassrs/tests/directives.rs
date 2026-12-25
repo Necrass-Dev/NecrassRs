@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
 use necrassrs::{
-    Directive, FieldDirective, FieldMarker, Next, ResolverError, SourceEvent, SourceStream,
+    Directive, FieldDirective, FieldMarker, GraphQLInput, InputDirective, Next, ResolverError,
+    SourceEvent, SourceStream,
 };
 
 #[allow(non_camel_case_types)]
@@ -215,4 +216,72 @@ async fn field_directive_works_with_borrowed_source_stream_and_hrtb() {
         *ctx.log.lock().unwrap(),
         vec!["sub:before", "source", "sub:after"]
     );
+}
+
+#[allow(non_camel_case_types)]
+struct trim;
+struct TrimArgs;
+impl Directive for trim {
+    const NAME: &'static str = "trim";
+    type Args = TrimArgs;
+}
+
+struct TrimDir;
+impl<C: Sync> InputDirective<trim, String, C> for TrimDir {
+    async fn apply<'a>(
+        &'a self,
+        _context: &'a C,
+        _args: &'a TrimArgs,
+        value: &'a mut String,
+    ) -> Result<(), ResolverError> {
+        *value = value.trim().to_owned();
+        Ok(())
+    }
+}
+
+impl<C: Sync> InputDirective<trim, GraphQLInput<String>, C> for TrimDir {
+    async fn apply<'a>(
+        &'a self,
+        _context: &'a C,
+        _args: &'a TrimArgs,
+        value: &'a mut GraphQLInput<String>,
+    ) -> Result<(), ResolverError> {
+        match value {
+            GraphQLInput::Undefined => *value = GraphQLInput::Value("defaulted".to_owned()),
+            GraphQLInput::Null => return Err(ResolverError::new("null not allowed")),
+            GraphQLInput::Value(text) => *text = text.trim().to_owned(),
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn input_directive_mutates_and_distinguishes_graphql_input_states() {
+    let ctx = Ctx::new();
+    let dir = TrimDir;
+    let args = TrimArgs;
+
+    let mut plain = "  hello  ".to_owned();
+    assert_send(dir.apply(&ctx, &args, &mut plain))
+        .await
+        .unwrap();
+    assert_eq!(plain, "hello");
+
+    let mut undef = GraphQLInput::<String>::Undefined;
+    assert_send(dir.apply(&ctx, &args, &mut undef))
+        .await
+        .unwrap();
+    assert!(matches!(undef, GraphQLInput::Value(ref s) if s == "defaulted"));
+
+    let mut null = GraphQLInput::<String>::Null;
+    let err = assert_send(dir.apply(&ctx, &args, &mut null))
+        .await
+        .unwrap_err();
+    assert_eq!(err.message(), "null not allowed");
+
+    let mut supplied = GraphQLInput::Value("  world  ".to_owned());
+    assert_send(dir.apply(&ctx, &args, &mut supplied))
+        .await
+        .unwrap();
+    assert!(matches!(supplied, GraphQLInput::Value(ref s) if s == "world"));
 }

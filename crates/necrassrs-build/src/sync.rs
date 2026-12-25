@@ -4039,23 +4039,42 @@ fn reconcile_external_reexported_structs(
 fn render_directive_stub(directive: &crate::directives::RuntimeDirective) -> String {
     let struct_ident = rust_ident(&directive.struct_name);
     let marker_ident = rust_ident(&directive.sdl_name);
-    format!(
-        "#[allow(non_camel_case_types)]\n\
-         pub struct {struct_ident};\n\n\
-         impl<C: Sync, F: necrassrs::FieldMarker + 'static, O: Send>\n\
+    let mut out = format!("#[allow(non_camel_case_types)]\npub struct {struct_ident};\n");
+    if directive.is_field {
+        out.push_str(&format!(
+            "\nimpl<C: Sync, F: necrassrs::FieldMarker + 'static, O: Send>\n\
              necrassrs::FieldDirective<crate::generated::directives::{marker_ident}, F, C, O>\n\
              for self::{struct_ident}\n\
-         {{\n\
-             async fn around<'a>(\n\
-                 &'a self,\n\
-                 _context: &'a C,\n\
-                 _args: &'a <crate::generated::directives::{marker_ident} as necrassrs::Directive>::Args,\n\
-                 _next: necrassrs::Next<'a, O>,\n\
-             ) -> Result<O, necrassrs::ResolverError> {{\n\
-                 unimplemented!()\n\
-             }}\n\
-         }}\n"
-    )
+             {{\n\
+                 async fn around<'a>(\n\
+                     &'a self,\n\
+                     _context: &'a C,\n\
+                     _args: &'a <crate::generated::directives::{marker_ident} as necrassrs::Directive>::Args,\n\
+                     _next: necrassrs::Next<'a, O>,\n\
+                 ) -> Result<O, necrassrs::ResolverError> {{\n\
+                     unimplemented!()\n\
+                 }}\n\
+             }}\n"
+        ));
+    }
+    if directive.is_input {
+        out.push_str(&format!(
+            "\nimpl<C: Sync, T: Send>\n\
+             necrassrs::InputDirective<crate::generated::directives::{marker_ident}, T, C>\n\
+             for self::{struct_ident}\n\
+             {{\n\
+                 async fn apply<'a>(\n\
+                     &'a self,\n\
+                     _context: &'a C,\n\
+                     _args: &'a <crate::generated::directives::{marker_ident} as necrassrs::Directive>::Args,\n\
+                     _value: &'a mut T,\n\
+                 ) -> Result<(), necrassrs::ResolverError> {{\n\
+                     unimplemented!()\n\
+                 }}\n\
+             }}\n"
+        ));
+    }
+    out
 }
 
 fn directive_line_col_byte(source: &str, lc: proc_macro2::LineColumn) -> usize {
@@ -4086,7 +4105,7 @@ fn directive_item_range(source: &str, span: proc_macro2::Span) -> Range<usize> {
 fn extract_field_directive_marker_name(item_impl: &syn::ItemImpl) -> Option<String> {
     let (_, trait_path, _) = item_impl.trait_.as_ref()?;
     let last = trait_path.segments.last()?;
-    if last.ident != "FieldDirective" {
+    if last.ident != "FieldDirective" && last.ident != "InputDirective" {
         return None;
     }
     let PathArguments::AngleBracketed(args) = &last.arguments else {
@@ -4106,7 +4125,10 @@ fn is_untouched_directive_impl_clean(item_impl: &syn::ItemImpl) -> bool {
     let syn::ImplItem::Fn(method) = &item_impl.items[0] else {
         return false;
     };
-    if !method.attrs.is_empty() || method.sig.ident != "around" || method.block.stmts.len() != 1 {
+    if !method.attrs.is_empty()
+        || (method.sig.ident != "around" && method.sig.ident != "apply")
+        || method.block.stmts.len() != 1
+    {
         return false;
     }
     let mac = match &method.block.stmts[0] {

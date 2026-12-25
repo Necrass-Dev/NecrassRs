@@ -411,6 +411,22 @@ pub trait FieldDirective<D: Directive, F: FieldMarker + 'static, C: Sync, O: Sen
     ) -> impl ::core::future::Future<Output = ::core::result::Result<O, ResolverError>> + Send + 'a;
 }
 
+/// Validator and transformer contract for a custom GraphQL schema directive applied to
+/// `ARGUMENT_DEFINITION` or `INPUT_FIELD_DEFINITION`.
+#[diagnostic::on_unimplemented(
+    message = "Input directive `{D}` is not implemented for type `{T}`",
+    label = "unsupported input directive application"
+)]
+pub trait InputDirective<D: Directive, T: Send, C: Sync>: Send + Sync {
+    /// Validates or mutates the coerced input `value` before field middleware and resolvers run.
+    fn apply<'a>(
+        &'a self,
+        context: &'a C,
+        args: &'a D::Args,
+        value: &'a mut T,
+    ) -> impl ::core::future::Future<Output = ::core::result::Result<(), ResolverError>> + Send + 'a;
+}
+
 /// An opt-in wrapper for a stored Object struct field that may fail or be skipped when unselected.
 #[derive(Debug, Clone)]
 pub enum Stored<T> {

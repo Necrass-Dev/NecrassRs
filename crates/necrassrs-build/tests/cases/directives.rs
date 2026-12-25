@@ -529,3 +529,261 @@ fn main() {
         "applying String-only directive to Int! must fail compile"
     );
 }
+
+#[test]
+fn input_directives_validate_normalize_and_run_before_field_directives() {
+    let sdl = r#"
+directive @trim on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+directive @maxLen(max: Int!) on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+directive @fillMissing(fallback: String!) on ARGUMENT_DEFINITION
+directive @audit(label: String!) on FIELD_DEFINITION
+
+input ItemInput {
+  name: String! @trim @maxLen(max: 5)
+  child: ItemInput
+}
+
+type Query {
+  submit(
+    title: String! @trim
+    note: String @fillMissing(fallback: "anon")
+    items: [ItemInput!]!
+  ): String! @audit(label: "submit")
+}
+"#;
+    let consumer = Consumer::new(sdl);
+    fs::write(consumer.directory.join("src/main.rs"), EMPTY_MAIN).unwrap();
+    consumer.bootstrap();
+
+    let directives_path = consumer.directory.join("src/resolvers/directives.rs");
+    assert!(directives_path.is_file());
+
+    fs::write(
+        &directives_path,
+        r#"use crate::AppContext;
+use crate::generated::directives;
+
+pub struct Audit;
+impl<F: necrassrs::FieldMarker + 'static, O: Send>
+    necrassrs::FieldDirective<directives::audit, F, AppContext, O> for Audit
+{
+    async fn around<'a>(
+        &'a self,
+        context: &'a AppContext,
+        args: &'a <directives::audit as necrassrs::Directive>::Args,
+        next: necrassrs::Next<'a, O>,
+    ) -> Result<O, necrassrs::ResolverError> {
+        context.record(format!("field:{}", args.label));
+        next.run().await
+    }
+}
+
+pub struct Trim;
+impl necrassrs::InputDirective<directives::trim, String, AppContext> for Trim {
+    async fn apply<'a>(
+        &'a self,
+        context: &'a AppContext,
+        _args: &'a <directives::trim as necrassrs::Directive>::Args,
+        value: &'a mut String,
+    ) -> Result<(), necrassrs::ResolverError> {
+        context.record(format!("trim:{value}"));
+        *value = value.trim().to_owned();
+        Ok(())
+    }
+}
+
+pub struct MaxLen;
+impl necrassrs::InputDirective<directives::maxLen, String, AppContext> for MaxLen {
+    async fn apply<'a>(
+        &'a self,
+        _context: &'a AppContext,
+        args: &'a <directives::maxLen as necrassrs::Directive>::Args,
+        value: &'a mut String,
+    ) -> Result<(), necrassrs::ResolverError> {
+        if value.len() > args.max as usize {
+            return Err(necrassrs::ResolverError::new(format!("too long: max {}", args.max)));
+        }
+        Ok(())
+    }
+}
+
+pub struct FillMissing;
+impl necrassrs::InputDirective<directives::fillMissing, necrassrs::GraphQLInput<String>, AppContext> for FillMissing {
+    async fn apply<'a>(
+        &'a self,
+        _context: &'a AppContext,
+        args: &'a <directives::fillMissing as necrassrs::Directive>::Args,
+        value: &'a mut necrassrs::GraphQLInput<String>,
+    ) -> Result<(), necrassrs::ResolverError> {
+        if matches!(value, necrassrs::GraphQLInput::Undefined) {
+            *value = necrassrs::GraphQLInput::Value(args.fallback.clone());
+        }
+        Ok(())
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        consumer.resolvers(),
+        r#"pub mod directives;
+
+use crate::AppContext;
+
+pub struct Query;
+impl crate::generated::resolvers::QueryResolver<AppContext> for self::Query {}
+
+impl necrassrs::Resolver<crate::generated::fields::Query::submit, AppContext> for self::Query {
+    type Output = String;
+    async fn resolve<'a>(
+        &'a self,
+        context: &'a AppContext,
+        args: crate::generated::types::Query::submit::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        context.record("resolver:submit");
+        let note = match args.note {
+            necrassrs::GraphQLInput::Undefined => "<undef>".to_owned(),
+            necrassrs::GraphQLInput::Null => "<null>".to_owned(),
+            necrassrs::GraphQLInput::Value(v) => v,
+        };
+        let names: Vec<String> = args.items.iter().map(|i| {
+            match &i.child {
+                necrassrs::GraphQLInput::Value(c) => format!("{}/{}", i.name, c.name),
+                _ => i.name.clone(),
+            }
+        }).collect();
+        Ok(format!("{}|{}|{}", args.title, note, names.join(",")))
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        consumer.directory.join("src/main.rs"),
+        r##"mod generated {
+    include!(concat!(env!("OUT_DIR"), "/necrassrs.rs"));
+}
+mod resolvers;
+
+use std::sync::Mutex;
+
+pub struct AppContext {
+    pub log: Mutex<Vec<String>>,
+}
+impl AppContext {
+    fn new() -> Self { Self { log: Mutex::new(Vec::new()) } }
+    pub fn record(&self, s: impl Into<String>) { self.log.lock().unwrap().push(s.into()); }
+}
+fn assert_send<T: Send>(v: T) -> T { v }
+
+fn main() {
+    let schema = necrassrs::Schema::parse_and_validate(generated::SDL, "schema.graphql").unwrap();
+    let dispatcher = generated::dispatch::SchemaDispatcher::new(
+        resolvers::Query,
+        generated::dispatch::Directives {
+            audit: resolvers::directives::Audit,
+            fillMissing: resolvers::directives::FillMissing,
+            maxLen: resolvers::directives::MaxLen,
+            trim: resolvers::directives::Trim,
+        },
+    );
+
+    // 1. Normalization + Undefined fill + nested recursive InputObject + ordering before FieldDirective
+    let ctx1 = AppContext::new();
+    let req1 = necrassrs::Request::new(r#"{ submit(title: "  hi  ", items: [{ name: "  ok  ", child: { name: "  sub  " } }]) }"#);
+    let res1 = futures::executor::block_on(assert_send(necrassrs::execute(&schema, &req1, &dispatcher, &ctx1)));
+    let j1 = serde_json::to_value(&res1).unwrap();
+    assert_eq!(j1["data"]["submit"], "hi|anon|ok/sub");
+    let log1 = ctx1.log.lock().unwrap().clone();
+    let field_pos = log1.iter().position(|e| e == "field:submit").unwrap();
+    let resolver_pos = log1.iter().position(|e| e == "resolver:submit").unwrap();
+    assert!(field_pos > 0 && field_pos < resolver_pos, "input directives must run before field directive and resolver: {log1:?}");
+
+    // 2. Explicit null is distinguished from Undefined
+    let ctx2 = AppContext::new();
+    let req2 = necrassrs::Request::new(r#"{ submit(title: "x", note: null, items: []) }"#);
+    let res2 = futures::executor::block_on(assert_send(necrassrs::execute(&schema, &req2, &dispatcher, &ctx2)));
+    let j2 = serde_json::to_value(&res2).unwrap();
+    assert_eq!(j2["data"]["submit"], "x|<null>|");
+
+    // 3. Validation error in list item skips field directive & resolver and reports inputPath
+    let ctx3 = AppContext::new();
+    let req3 = necrassrs::Request::new(r#"{ submit(title: "x", items: [{ name: "ok" }, { name: "  toolong  " }]) }"#);
+    let res3 = futures::executor::block_on(assert_send(necrassrs::execute(&schema, &req3, &dispatcher, &ctx3)));
+    let j3 = serde_json::to_value(&res3).unwrap();
+    assert_eq!(j3["errors"][0]["message"], "too long: max 5");
+    assert_eq!(j3["errors"][0]["extensions"]["inputPath"], serde_json::json!(["items", 1, "name"]));
+    let log3 = ctx3.log.lock().unwrap().clone();
+    assert!(!log3.iter().any(|e| e == "field:submit" || e == "resolver:submit"), "rejected input must skip field directive and resolver");
+
+    // 4. Validation error in recursive child reports nested inputPath
+    let ctx4 = AppContext::new();
+    let req4 = necrassrs::Request::new(r#"{ submit(title: "x", items: [{ name: "ok", child: { name: "toolong" } }]) }"#);
+    let res4 = futures::executor::block_on(assert_send(necrassrs::execute(&schema, &req4, &dispatcher, &ctx4)));
+    let j4 = serde_json::to_value(&res4).unwrap();
+    assert_eq!(j4["errors"][0]["extensions"]["inputPath"], serde_json::json!(["items", 0, "child", "name"]));
+
+    println!("INPUT_E2E_OK");
+}
+"##,
+    )
+    .unwrap();
+
+    assert_eq!(run_consumer_binary(&consumer).trim(), "INPUT_E2E_OK");
+}
+
+#[test]
+fn unsupported_input_directive_type_fails_compile() {
+    let sdl = r#"
+directive @trim on ARGUMENT_DEFINITION
+type Query {
+  echo(count: Int! @trim): Int!
+}
+"#;
+    let consumer = Consumer::new(sdl);
+    fs::write(consumer.directory.join("src/main.rs"), EMPTY_MAIN).unwrap();
+    consumer.bootstrap();
+    let directives_path = consumer.directory.join("src/resolvers/directives.rs");
+    fs::write(
+        &directives_path,
+        r#"pub struct Trim;
+impl<C: Sync> necrassrs::InputDirective<crate::generated::directives::trim, String, C> for Trim {
+    async fn apply<'a>(
+        &'a self,
+        _context: &'a C,
+        _args: &'a <crate::generated::directives::trim as necrassrs::Directive>::Args,
+        value: &'a mut String,
+    ) -> Result<(), necrassrs::ResolverError> {
+        *value = value.trim().to_owned();
+        Ok(())
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        consumer.directory.join("src/main.rs"),
+        r#"mod generated {
+    include!(concat!(env!("OUT_DIR"), "/necrassrs.rs"));
+}
+mod resolvers;
+fn main() {
+    let schema = necrassrs::Schema::parse_and_validate(generated::SDL, "schema.graphql").unwrap();
+    let dispatcher = generated::dispatch::SchemaDispatcher::new(
+        resolvers::Query,
+        generated::dispatch::Directives { trim: resolvers::directives::Trim },
+    );
+    let req = necrassrs::Request::new("{ echo(count: 1) }");
+    let _ = futures::executor::block_on(necrassrs::execute(&schema, &req, &dispatcher, &()));
+}
+"#,
+    )
+    .unwrap();
+    let fail_build = consumer.build();
+    assert!(
+        !fail_build.status.success(),
+        "applying String-only InputDirective to Int! must fail compile"
+    );
+}

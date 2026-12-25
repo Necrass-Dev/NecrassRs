@@ -941,6 +941,8 @@ fn generate_object_dispatcher(
     root_types: &[&str],
     config: &crate::directives::DirectiveConfig,
     has_directives: bool,
+    input_objs_with_dirs: &std::collections::BTreeSet<String>,
+    input_helper_bounds: &[TokenStream],
 ) -> Result<(TokenStream, Vec<TokenStream>), CodegenError> {
     let object_names = non_root_object_names(schema, root_types);
     let object_types = object_names
@@ -960,6 +962,7 @@ fn generate_object_dispatcher(
             }
         })
         .collect::<Vec<_>>();
+    let mut object_uses_input_helpers = false;
     let mut branches = Vec::new();
 
     for (graphql_type_name, rust_type) in object_names.iter().zip(&object_types) {
@@ -1175,17 +1178,46 @@ fn generate_object_dispatcher(
                 } else {
                     quote! {}
                 };
-            branches.push(quote! {
-                (#variant_enum::#variant(object), #graphql_field_name) => {
+            let (input_dir_stmts, input_dir_bounds) =
+                crate::directives::generate_field_input_directives(
+                    schema,
+                    config,
+                    field,
+                    &quote! { args },
+                    &quote! { &self.directives },
+                    &quote! { _context },
+                    input_objs_with_dirs,
+                )?;
+            if !input_dir_stmts.is_empty() {
+                object_uses_input_helpers = true;
+            }
+            bounds.extend(input_dir_bounds);
+            let args_decl = if input_dir_stmts.is_empty() {
+                quote! {
                     let args = super::types::#object_name::#field_name::Args {
                         #(#arguments)*
                     };
+                }
+            } else {
+                quote! {
+                    let mut args = super::types::#object_name::#field_name::Args {
+                        #(#arguments)*
+                    };
+                    #input_dir_stmts
+                }
+            };
+            branches.push(quote! {
+                (#variant_enum::#variant(object), #graphql_field_name) => {
+                    #args_decl
                     let value = #resolve_expr;
                     #bind_object_directives
                     Ok(#conversion)
                 }
             });
         }
+    }
+    if object_uses_input_helpers {
+        bounds.extend(input_helper_bounds.iter().cloned());
     }
 
     let variants = object_names.iter().zip(&object_types).map(|(name, ty)| {
@@ -1332,6 +1364,9 @@ fn generate_dispatch(
     runtime_directives: &[crate::directives::RuntimeDirective],
 ) -> Result<impl quote::ToTokens, CodegenError> {
     let has_directives = !runtime_directives.is_empty();
+    let input_objs_with_dirs = crate::directives::input_objects_with_directives(schema, config);
+    let (input_directive_helpers, input_helper_bounds) =
+        crate::directives::generate_input_directive_helpers(schema, config, &input_objs_with_dirs)?;
     let query = schema
         .schema_definition
         .query
@@ -1369,11 +1404,20 @@ fn generate_dispatch(
         .iter()
         .map(|(root, _, _)| root.name.as_str())
         .collect::<Vec<_>>();
-    let (object_dispatcher, object_bounds) =
-        generate_object_dispatcher(schema, &root_types, config, has_directives)?;
+    let (object_dispatcher, object_bounds) = generate_object_dispatcher(
+        schema,
+        &root_types,
+        config,
+        has_directives,
+        &input_objs_with_dirs,
+        &input_helper_bounds,
+    )?;
     let mut branches = Vec::new();
     let mut source_branches = Vec::new();
     let mut dispatcher_bounds = object_bounds;
+    if !input_helper_bounds.is_empty() {
+        dispatcher_bounds.extend(input_helper_bounds.iter().cloned());
+    }
     for (root, generic, member) in &roots {
         let type_name = root.name.as_str();
         let object_name = format_ident!("r#{}", rust_name(type_name));
@@ -1462,6 +1506,31 @@ fn generate_dispatch(
                     (return_type, conversion)
                 };
 
+            let (input_dir_stmts, input_dir_bounds) =
+                crate::directives::generate_field_input_directives(
+                    schema,
+                    config,
+                    field,
+                    &quote! { args },
+                    &quote! { &self.directives },
+                    &quote! { context },
+                    &input_objs_with_dirs,
+                )?;
+            dispatcher_bounds.extend(input_dir_bounds);
+            let args_decl = if input_dir_stmts.is_empty() {
+                quote! {
+                    let args = super::types::#object_name::#method_name::Args {
+                        #(#arguments)*
+                    };
+                }
+            } else {
+                quote! {
+                    let mut args = super::types::#object_name::#method_name::Args {
+                        #(#arguments)*
+                    };
+                    #input_dir_stmts
+                }
+            };
             let bind_object_directives =
                 if has_directives && composite_output_name(schema, &field.ty).is_some() {
                     quote! { let __object_directives = ::std::sync::Arc::clone(&self.directives); }
@@ -1511,9 +1580,7 @@ fn generate_dispatch(
                 };
                 source_branches.push(quote! {
                     (#type_name, #field_name) => {
-                        let args = super::types::#object_name::#method_name::Args {
-                            #(#arguments)*
-                        };
+                        #args_decl
                         let source = #source_expr;
                         #bind_object_directives
                         Ok(source.map_values(move |value| #conversion))
@@ -1562,9 +1629,7 @@ fn generate_dispatch(
                 };
                 branches.push(quote! {
                     (#type_name, #field_name) => {
-                        let args = super::types::#object_name::#method_name::Args {
-                            #(#arguments)*
-                        };
+                        #args_decl
                         let value = #resolve_expr;
                         #bind_object_directives
                         Ok(#conversion)
@@ -1751,6 +1816,7 @@ fn generate_dispatch(
     Ok(quote! {
         pub mod dispatch {
             #directives_struct
+            #input_directive_helpers
             #object_dispatcher
 
             #dispatcher_struct_and_new

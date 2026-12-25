@@ -122,9 +122,11 @@ input and output conversion contract.
 ## Directive modules
 
 When a schema applies custom runtime directives on `FIELD_DEFINITION`,
-synchronization creates `src/resolvers/directives.rs` and declares
-`pub mod directives;` in `src/resolvers.rs`. Each runtime directive receives a
-struct and an `unimplemented!()` `FieldDirective` stub.
+`ARGUMENT_DEFINITION`, or `INPUT_FIELD_DEFINITION`, synchronization creates
+`src/resolvers/directives.rs` and declares `pub mod directives;` in
+`src/resolvers.rs`. Each runtime directive receives a struct and
+`unimplemented!()` `FieldDirective` and/or `InputDirective` stubs matching its
+applied locations.
 
 Synchronization appends new directive stubs without rewriting edited
 implementations. Removing a directive from SDL deletes its stub and struct
