@@ -471,6 +471,14 @@ impl<'de> serde::Deserialize<'de> for Name {
     }
 }
 
+impl std::str::FromStr for Name {
+    type Err = InvalidNameError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 impl TryFrom<&str> for Name {
     type Error = InvalidNameError;
 
