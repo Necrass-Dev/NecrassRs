@@ -59,8 +59,10 @@ snapshots or claim that the complete scope of issue #21 is finished.
 
 ## GitHub Pages
 
-The documentation workflow builds and checks pull requests. On `main` or a manual
-run from `main`, it uploads `docs/dist` and deploys through GitHub Pages.
+The documentation workflow (`docs.yml`) builds and checks pull requests and
+changes on `main`. Actual deployment to GitHub Pages happens in the Release
+workflow (`release-plz.yml`) after package publication succeeds, from the
+prepared release commit.
 
 Before the first deployment:
 
