@@ -767,6 +767,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dataloader"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43533eb41c886a84d11ed5c72c17315dcdff46a5eb08d3bbfac6a9ef8faa4085"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1470,6 +1479,7 @@ version = "0.5.0"
 dependencies = [
  "async-graphql",
  "criterion",
+ "dataloader",
  "futures",
  "futures-util",
  "opentelemetry",
