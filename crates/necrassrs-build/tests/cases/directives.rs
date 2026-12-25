@@ -144,8 +144,11 @@ fn main() {
 #[test]
 fn unconfigured_directive_on_unsupported_location_fails_build() {
     let sdl = r#"
-directive @secret on OBJECT
-type Query @secret {
+directive @secret on ENUM
+enum Role @secret {
+  USER
+}
+type Query {
   hello: String!
 }
 "#;
@@ -786,4 +789,192 @@ fn main() {
         !fail_build.status.success(),
         "applying String-only InputDirective to Int! must fail compile"
     );
+}
+
+#[test]
+fn object_and_interface_directives_wrap_fields_outermost_in_order() {
+    let sdl = r#"
+directive @trace(label: String!) repeatable on OBJECT | INTERFACE | FIELD_DEFINITION
+directive @hasRole(role: String!) on OBJECT | INTERFACE | FIELD_DEFINITION
+
+interface Node @trace(label: "iface") {
+  id: ID!
+}
+
+type User implements Node @trace(label: "obj") {
+  id: ID! @trace(label: "field")
+  name: String!
+}
+
+type Query @trace(label: "root") {
+  user: User!
+}
+
+type Subscription @hasRole(role: "ADMIN") {
+  ping: String!
+}
+"#;
+    let consumer = Consumer::new(sdl);
+    fs::write(consumer.directory.join("src/main.rs"), EMPTY_MAIN).unwrap();
+    consumer.bootstrap();
+
+    let directives_path = consumer.directory.join("src/resolvers/directives.rs");
+    fs::write(
+        &directives_path,
+        r#"use crate::AppContext;
+use crate::generated::directives;
+
+pub struct Trace;
+impl<F: necrassrs::FieldMarker + 'static, O: Send>
+    necrassrs::FieldDirective<directives::trace, F, AppContext, O> for Trace
+{
+    async fn around<'a>(
+        &'a self,
+        context: &'a AppContext,
+        args: &'a <directives::trace as necrassrs::Directive>::Args,
+        next: necrassrs::Next<'a, O>,
+    ) -> Result<O, necrassrs::ResolverError> {
+        context.record(format!("{}.{}:{}", F::PARENT_TYPE, F::NAME, args.label));
+        next.run().await
+    }
+}
+
+pub struct HasRole;
+impl<F: necrassrs::FieldMarker + 'static, O: Send>
+    necrassrs::FieldDirective<directives::hasRole, F, AppContext, O> for HasRole
+{
+    async fn around<'a>(
+        &'a self,
+        context: &'a AppContext,
+        args: &'a <directives::hasRole as necrassrs::Directive>::Args,
+        next: necrassrs::Next<'a, O>,
+    ) -> Result<O, necrassrs::ResolverError> {
+        if context.role != args.role {
+            return Err(necrassrs::ResolverError::new("Forbidden"));
+        }
+        next.run().await
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        consumer.resolvers(),
+        r#"pub mod directives;
+
+use crate::AppContext;
+
+pub struct Query;
+pub struct Subscription;
+pub struct User {
+    pub id: necrassrs::Id,
+    pub name: String,
+}
+
+impl crate::generated::resolvers::QueryResolver<AppContext> for self::Query {}
+impl crate::generated::resolvers::SubscriptionResolver<AppContext> for self::Subscription {}
+
+impl necrassrs::Resolver<crate::generated::fields::Query::user, AppContext> for self::Query {
+    type Output = self::User;
+    async fn resolve<'a>(
+        &'a self,
+        _context: &'a AppContext,
+        _args: crate::generated::types::Query::user::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        Ok(User {
+            id: necrassrs::Id::from("u1"),
+            name: "alice".into(),
+        })
+    }
+}
+
+impl necrassrs::Subscriber<crate::generated::fields::Subscription::ping, AppContext> for self::Subscription {
+    type Output = String;
+    async fn resolve<'a>(
+        &'a self,
+        _context: &'a AppContext,
+        _args: crate::generated::types::Subscription::ping::Args,
+    ) -> Result<necrassrs::SourceStream<'a, Self::Output>, necrassrs::ResolverError> {
+        Ok(necrassrs::SourceStream::from_stream(futures::stream::iter(vec![
+            necrassrs::SourceEvent::Value("pong".into()),
+        ])))
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        consumer.directory.join("src/main.rs"),
+        r##"mod generated {
+    include!(concat!(env!("OUT_DIR"), "/necrassrs.rs"));
+}
+mod resolvers;
+
+use futures::StreamExt;
+use std::sync::Mutex;
+
+pub struct AppContext {
+    pub role: String,
+    pub log: Mutex<Vec<String>>,
+}
+impl AppContext {
+    fn new(role: &str) -> Self { Self { role: role.to_owned(), log: Mutex::new(Vec::new()) } }
+    pub fn record(&self, s: impl Into<String>) { self.log.lock().unwrap().push(s.into()); }
+}
+fn assert_send<T: Send>(v: T) -> T { v }
+
+fn main() {
+    let schema = necrassrs::Schema::parse_and_validate(generated::SDL, "schema.graphql").unwrap();
+    let dispatcher = generated::dispatch::SchemaDispatcher::new(
+        resolvers::Query,
+        resolvers::Subscription,
+        generated::dispatch::Directives {
+            hasRole: resolvers::directives::HasRole,
+            trace: resolvers::directives::Trace,
+        },
+    );
+
+    // 1. User.id gets iface -> obj -> field; User.name gets obj only
+    let ctx1 = AppContext::new("USER");
+    let req1 = necrassrs::Request::new("{ user { id } }");
+    let res1 = futures::executor::block_on(assert_send(necrassrs::execute(&schema, &req1, &dispatcher, &ctx1)));
+    let j1 = serde_json::to_value(&res1).unwrap();
+    assert_eq!(j1["data"]["user"]["id"], "u1");
+    assert_eq!(*ctx1.log.lock().unwrap(), vec![
+        "Query.user:root",
+        "User.id:iface",
+        "User.id:obj",
+        "User.id:field",
+    ]);
+
+    let ctx2 = AppContext::new("USER");
+    let req2 = necrassrs::Request::new("{ user { name } }");
+    let res2 = futures::executor::block_on(assert_send(necrassrs::execute(&schema, &req2, &dispatcher, &ctx2)));
+    let j2 = serde_json::to_value(&res2).unwrap();
+    assert_eq!(j2["data"]["user"]["name"], "alice");
+    assert_eq!(*ctx2.log.lock().unwrap(), vec![
+        "Query.user:root",
+        "User.name:obj",
+    ]);
+
+    // 2. Subscription type-level @hasRole protects Subscription.ping
+    let sub_req = necrassrs::Request::new("subscription { ping }");
+    let ctx_deny = AppContext::new("USER");
+    let sub_err = futures::executor::block_on(assert_send(necrassrs::subscribe(&schema, &sub_req, &dispatcher, &ctx_deny))).err().unwrap();
+    assert_eq!(serde_json::to_value(&sub_err).unwrap()["errors"][0]["message"], "Forbidden");
+
+    let ctx_ok = AppContext::new("ADMIN");
+    let mut stream = futures::executor::block_on(assert_send(necrassrs::subscribe(&schema, &sub_req, &dispatcher, &ctx_ok))).ok().unwrap();
+    let ev = futures::executor::block_on(stream.next()).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&ev).unwrap()["data"]["ping"], "pong");
+
+    println!("PHASE3_OK");
+}
+"##,
+    )
+    .unwrap();
+
+    assert_eq!(run_consumer_binary(&consumer).trim(), "PHASE3_OK");
 }

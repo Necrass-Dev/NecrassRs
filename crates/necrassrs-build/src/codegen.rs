@@ -977,8 +977,13 @@ fn generate_object_dispatcher(
             let field_name = format_ident!("r#{}", rust_name(graphql_field_name));
             let field_type = quote! { super::fields::#object_name::#field_name };
             let coordinate = format!("{graphql_type_name}.{graphql_field_name}");
-            let applied_directives =
-                crate::directives::field_runtime_directives(&field.directives, config);
+            let applied_directives = crate::directives::effective_field_directives(
+                schema,
+                object,
+                graphql_field_name,
+                field,
+                config,
+            );
             let variant_enum = if has_directives {
                 quote! { ObjectValueInner }
             } else {
@@ -1468,8 +1473,9 @@ fn generate_dispatch(
             }
 
             let coordinate = format!("{type_name}.{field_name}");
-            let applied_directives =
-                crate::directives::field_runtime_directives(&field.directives, config);
+            let applied_directives = crate::directives::effective_field_directives(
+                schema, root, field_name, field, config,
+            );
             let (return_type, conversion) =
                 if let Some(return_type) = composite_output_type(schema, &field.ty, &root_types) {
                     let conversion = composite_output_value(

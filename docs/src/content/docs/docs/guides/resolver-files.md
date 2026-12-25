@@ -121,8 +121,9 @@ input and output conversion contract.
 
 ## Directive modules
 
-When a schema applies custom runtime directives on `FIELD_DEFINITION`,
-`ARGUMENT_DEFINITION`, or `INPUT_FIELD_DEFINITION`, synchronization creates
+When a schema applies custom runtime directives on `FIELD_DEFINITION`, `OBJECT`,
+`INTERFACE`, `ARGUMENT_DEFINITION`, or `INPUT_FIELD_DEFINITION`, synchronization
+creates
 `src/resolvers/directives.rs` and declares `pub mod directives;` in
 `src/resolvers.rs`. Each runtime directive receives a struct and
 `unimplemented!()` `FieldDirective` and/or `InputDirective` stubs matching its

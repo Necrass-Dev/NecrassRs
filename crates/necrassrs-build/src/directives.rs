@@ -142,12 +142,12 @@ pub(crate) fn collect_runtime_directives(
                 )?;
             }
             ExtendedType::Interface(interface) => {
-                check_unsupported_directives(
-                    schema,
-                    config,
-                    interface.directives.iter().map(|d| d.as_ref()),
-                    "INTERFACE",
-                )?;
+                for directive in &interface.directives {
+                    let name = directive.name.as_str();
+                    if !config.is_ignored(name) {
+                        runtime_roles.entry(name.to_owned()).or_default().0 = true;
+                    }
+                }
                 for field in interface.fields.values() {
                     check_unsupported_directives(
                         schema,
@@ -182,12 +182,12 @@ pub(crate) fn collect_runtime_directives(
                 }
             }
             ExtendedType::Object(object) => {
-                check_unsupported_directives(
-                    schema,
-                    config,
-                    object.directives.iter().map(|d| d.as_ref()),
-                    "OBJECT",
-                )?;
+                for directive in &object.directives {
+                    let name = directive.name.as_str();
+                    if !config.is_ignored(name) {
+                        runtime_roles.entry(name.to_owned()).or_default().0 = true;
+                    }
+                }
                 for field in object.fields.values() {
                     for arg in &field.arguments {
                         for directive in &arg.directives {
@@ -328,6 +328,54 @@ pub(crate) fn field_runtime_directives<'a>(
         .map(|d| d.as_ref())
         .filter(|d| !config.is_ignored(d.name.as_str()))
         .collect()
+}
+
+/// Collects effective field directives in outermost-to-innermost order:
+/// implemented `INTERFACE` directives (for interfaces declaring `field_name`),
+/// then `OBJECT` directives, then `FIELD_DEFINITION` directives.
+pub(crate) fn effective_field_directives<'a>(
+    schema: &'a Valid<Schema>,
+    object: &'a reed_compiler::schema::ObjectType,
+    field_name: &str,
+    field: &'a reed_compiler::ast::FieldDefinition,
+    config: &DirectiveConfig,
+) -> Vec<&'a AstDirective> {
+    let mut result = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<&str> = object
+        .implements_interfaces
+        .iter()
+        .map(|name| name.as_str())
+        .collect();
+    while let Some(iface_name) = queue.pop_front() {
+        if !visited.insert(iface_name) {
+            continue;
+        }
+        let Some(ExtendedType::Interface(interface)) = schema.types.get(iface_name) else {
+            continue;
+        };
+        if interface.fields.contains_key(field_name) {
+            for directive in &interface.directives {
+                if !config.is_ignored(directive.name.as_str()) {
+                    result.push(directive.as_ref());
+                }
+            }
+        }
+        for parent in &interface.implements_interfaces {
+            queue.push_back(parent.as_str());
+        }
+    }
+    for directive in &object.directives {
+        if !config.is_ignored(directive.name.as_str()) {
+            result.push(directive.as_ref());
+        }
+    }
+    for directive in &field.directives {
+        if !config.is_ignored(directive.name.as_str()) {
+            result.push(directive.as_ref());
+        }
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]

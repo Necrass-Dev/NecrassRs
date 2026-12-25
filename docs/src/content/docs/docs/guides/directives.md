@@ -3,13 +3,13 @@ title: Schema Directives
 description: Implement custom GraphQL schema directives as typed Rust field middleware and input validators/transformers, and configure annotation-only or codegen-only directives.
 ---
 
-Custom schema directives declared on `FIELD_DEFINITION`, `ARGUMENT_DEFINITION`,
-and `INPUT_FIELD_DEFINITION` in SDL generate typed Rust contracts that your
-application implements:
+Custom schema directives declared on `FIELD_DEFINITION`, `OBJECT`, `INTERFACE`,
+`ARGUMENT_DEFINITION`, and `INPUT_FIELD_DEFINITION` in SDL generate typed Rust
+contracts that your application implements:
 
-- **Field directives** (`FIELD_DEFINITION`) wrap field resolution in SDL order
-  for authentication, authorization, auditing, caching, and output
-  transformation.
+- **Field directives** (`FIELD_DEFINITION`, `OBJECT`, `INTERFACE`) wrap field
+  resolution in SDL order for authentication, authorization, auditing, caching,
+  and output transformation.
 - **Input directives** (`ARGUMENT_DEFINITION`, `INPUT_FIELD_DEFINITION`)
   validate and normalize coerced arguments and input-object fields before field
   middleware and resolvers run.
@@ -133,8 +133,10 @@ signature without a `Directives` parameter.
 
 ## Execution semantics
 
-- **Ordering.** Multiple directives on the same field run in SDL order, with
-  the first directive outermost.
+- **Ordering.** Directives wrap each field from outermost to innermost in this
+  order: implemented `INTERFACE` directives (for interfaces declaring that
+  field), then `OBJECT` directives, then `FIELD_DEFINITION` directives, each
+  preserving SDL declaration order.
 - **Input directives.** Input directives implement `necrassrs::InputDirective<D, T, C>`
   against the exact generated Rust type at the application site (such as
   `String` or `necrassrs::GraphQLInput<String>`). They run after coercion and
