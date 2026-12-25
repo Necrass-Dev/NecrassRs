@@ -432,7 +432,7 @@ type Query { hello: String! @audit }
     consumer.bootstrap();
     let directives_path = consumer.directory.join("src/resolvers/directives.rs");
     let original = fs::read_to_string(&directives_path).unwrap();
-    let edited = original.replace("unimplemented!()", "_next.run().await");
+    let edited = original.replace("::core::unimplemented!()", "_next.run().await");
     fs::write(&directives_path, &edited).unwrap();
 
     // Adding a second directive preserves the edited Audit body.

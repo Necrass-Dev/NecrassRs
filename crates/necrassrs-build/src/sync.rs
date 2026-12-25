@@ -4051,9 +4051,9 @@ fn render_directive_stub(directive: &crate::directives::RuntimeDirective) -> Str
                      _context: &'a C,\n\
                      _args: &'a <crate::generated::directives::{marker_ident} as necrassrs::Directive>::Args,\n\
                      _next: necrassrs::Next<'a, O>,\n\
-                 ) -> Result<O, necrassrs::ResolverError> {{\n\
-                     unimplemented!()\n\
-                 }}\n\
+                ) -> Result<O, necrassrs::ResolverError> {{\n\
+                    ::core::unimplemented!()\n\
+                }}\n\
              }}\n"
         ));
     }
@@ -4068,9 +4068,9 @@ fn render_directive_stub(directive: &crate::directives::RuntimeDirective) -> Str
                      _context: &'a C,\n\
                      _args: &'a <crate::generated::directives::{marker_ident} as necrassrs::Directive>::Args,\n\
                      _value: &'a mut T,\n\
-                 ) -> Result<(), necrassrs::ResolverError> {{\n\
-                     unimplemented!()\n\
-                 }}\n\
+                ) -> Result<(), necrassrs::ResolverError> {{\n\
+                    ::core::unimplemented!()\n\
+                }}\n\
              }}\n"
         ));
     }
@@ -4136,7 +4136,14 @@ fn is_untouched_directive_impl_clean(item_impl: &syn::ItemImpl) -> bool {
         syn::Stmt::Macro(m) => &m.mac,
         _ => return false,
     };
-    mac.path.is_ident("unimplemented") && mac.tokens.is_empty()
+    mac.path.leading_colon.is_some()
+        && mac
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.unraw().to_string())
+            .eq(["core", "unimplemented"].map(str::to_owned))
+        && mac.tokens.is_empty()
 }
 
 fn is_untouched_directive_struct(item_struct: &syn::ItemStruct) -> bool {

@@ -94,7 +94,7 @@ src/
 ```
 
 For each applied runtime directive, synchronization generates a struct and an
-`unimplemented!()` skeleton. Replace the generated stubs with your policy
+`::core::unimplemented!()` skeleton. Replace the generated stubs with your policy
 implementations (which may hold application state such as JWT keys or a cache
 client):
 
@@ -119,7 +119,7 @@ impl<F: necrassrs::FieldMarker + 'static, O: Send>
         args: &'a <directives::hasRole as necrassrs::Directive>::Args,
         next: necrassrs::Next<'a, O>,
     ) -> Result<O, necrassrs::ResolverError> {
-        unimplemented!()
+        ::core::unimplemented!()
         if !context.has_role(&args.role) {
             return Err(necrassrs::ResolverError::new("Forbidden")
                 .with_extension("code", "FORBIDDEN"));
@@ -141,7 +141,7 @@ impl<F: necrassrs::FieldMarker + 'static>
         _args: &'a <crate::generated::directives::uppercase as necrassrs::Directive>::Args,
         _next: necrassrs::Next<'a, O>,
     ) -> Result<O, necrassrs::ResolverError> {
-        unimplemented!()
+        ::core::unimplemented!()
         _context: &'a AppContext,
         _args: &'a <directives::uppercase as necrassrs::Directive>::Args,
         next: necrassrs::Next<'a, String>,
@@ -200,7 +200,7 @@ impl necrassrs::InputDirective<directives::trim, String, AppContext> for Trim
         _args: &'a <directives::trim as necrassrs::Directive>::Args,
         value: &'a mut String,
     ) -> Result<(), necrassrs::ResolverError> {
-        unimplemented!()
+        ::core::unimplemented!()
         *value = value.trim().to_owned();
         Ok(())
     }
@@ -237,7 +237,7 @@ impl necrassrs::InputDirective<directives::maxLen, String, AppContext> for MaxLe
         args: &'a <directives::maxLen as necrassrs::Directive>::Args,
         value: &'a mut String,
     ) -> Result<(), necrassrs::ResolverError> {
-        unimplemented!()
+        ::core::unimplemented!()
         if value.len() > args.max as usize {
             return Err(necrassrs::ResolverError::new(format!(
                 "Value exceeds max length {}",
