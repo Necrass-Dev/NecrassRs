@@ -117,6 +117,25 @@ Applications must not rely on the start or completion order of sibling
 resolvers. Execution does not spawn independent tasks or impose a concurrency
 limit.
 
+### Batching guarantee
+
+Because sibling fields and list items of one selection are polled concurrently
+inside the same request future, their resolvers are all polled for the first
+time in the same round. A request-scoped loader stored in `Context` that yields
+before dispatching—such as the [`dataloader`](https://crates.io/crates/dataloader)
+crate—therefore observes the keys requested by all of them and loads them in a
+single batch. See [Batch Loading](/docs/batch-loading/) for the recommended
+setup.
+
+This guarantee has two limits:
+
+- **Staggered parents.** Keys requested by parents that complete at different
+  times (for example, after different asynchronous work) may be split across
+  multiple batches.
+- **Top-level mutations.** Top-level mutation fields are awaited one at a time
+  in document order, so keys requested in different top-level mutation fields
+  are not batched together.
+
 ## Cancellation
 
 The future returned by `execute` borrows the schema, dispatcher, request, and
