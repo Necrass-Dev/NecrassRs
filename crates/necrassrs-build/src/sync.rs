@@ -13,11 +13,22 @@ use syn::{
 
 use crate::{BuildError, codegen};
 
+#[allow(dead_code)]
 pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), BuildError> {
+    synchronize_with_config(schema, path, &crate::directives::DirectiveConfig::default())
+}
+
+pub(crate) fn synchronize_with_config(
+    schema: &Valid<Schema>,
+    path: &Path,
+    config: &crate::directives::DirectiveConfig,
+) -> Result<(), BuildError> {
     let source_error = |source| BuildError::ResolverSource {
         path: path.to_owned(),
         source,
     };
+    let runtime_directives = crate::directives::collect_runtime_directives(schema, config)
+        .map_err(BuildError::Codegen)?;
     // Every resolver source read or written must stay beneath the entry's directory.
     let root = path.parent().unwrap_or(Path::new(""));
     let existing = read_existing(root, path)?;
@@ -279,6 +290,14 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
         &removed_scalars,
         scalar_file_removed,
     );
+    let (directives_directory, directives_present) = reconcile_directives_source(
+        root,
+        path,
+        &runtime_directives,
+        &mut writes,
+        &mut watched_paths,
+    )?;
+    let updated = reconcile_directives_entry_mod(&updated, directives_present);
     syn::parse_file(&updated).map_err(source_error)?;
 
     if existing.as_deref() != Some(updated.as_str()) {
@@ -291,7 +310,7 @@ pub(crate) fn synchronize(schema: &Valid<Schema>, path: &Path) -> Result<(), Bui
     }
     // Reject unrepresentable watch paths before any resolver source is written.
     crate::check_directive_paths(watched_paths.iter().map(PathBuf::as_path))?;
-    commit_synchronization(root, writes, scalar_directory)?;
+    commit_synchronization(root, writes, scalar_directory.or(directives_directory))?;
     crate::rerun_if_changed(watched_paths.iter().map(PathBuf::as_path))
 }
 
@@ -4015,6 +4034,329 @@ fn reconcile_external_reexported_structs(
         }
     }
     Ok(())
+}
+
+fn render_directive_stub(directive: &crate::directives::RuntimeDirective) -> String {
+    let struct_ident = rust_ident(&directive.struct_name);
+    let marker_ident = rust_ident(&directive.sdl_name);
+    let mut out = format!("#[allow(non_camel_case_types)]\npub struct {struct_ident};\n");
+    if directive.is_field {
+        out.push_str(&format!(
+            "\nimpl<C: Sync, F: necrassrs::FieldMarker + 'static, O: Send>\n\
+             necrassrs::FieldDirective<crate::generated::directives::{marker_ident}, F, C, O>\n\
+             for self::{struct_ident}\n\
+             {{\n\
+                 async fn around<'a>(\n\
+                     &'a self,\n\
+                     _context: &'a C,\n\
+                     _args: &'a <crate::generated::directives::{marker_ident} as necrassrs::Directive>::Args,\n\
+                     _next: necrassrs::Next<'a, O>,\n\
+                ) -> Result<O, necrassrs::ResolverError> {{\n\
+                    ::core::unimplemented!()\n\
+                }}\n\
+             }}\n"
+        ));
+    }
+    if directive.is_input {
+        out.push_str(&format!(
+            "\nimpl<C: Sync, T: Send>\n\
+             necrassrs::InputDirective<crate::generated::directives::{marker_ident}, T, C>\n\
+             for self::{struct_ident}\n\
+             {{\n\
+                 async fn apply<'a>(\n\
+                     &'a self,\n\
+                     _context: &'a C,\n\
+                     _args: &'a <crate::generated::directives::{marker_ident} as necrassrs::Directive>::Args,\n\
+                     _value: &'a mut T,\n\
+                ) -> Result<(), necrassrs::ResolverError> {{\n\
+                    ::core::unimplemented!()\n\
+                }}\n\
+             }}\n"
+        ));
+    }
+    out
+}
+
+fn directive_line_col_byte(source: &str, lc: proc_macro2::LineColumn) -> usize {
+    let mut byte = 0usize;
+    for (idx, line) in source.split_inclusive('\n').enumerate() {
+        if idx + 1 == lc.line {
+            let col_byte = line
+                .char_indices()
+                .nth(lc.column)
+                .map(|(i, _)| i)
+                .unwrap_or(line.len());
+            return byte + col_byte;
+        }
+        byte += line.len();
+    }
+    source.len()
+}
+
+fn directive_item_range(source: &str, span: proc_macro2::Span) -> Range<usize> {
+    let start = directive_line_col_byte(source, span.start());
+    let mut end = directive_line_col_byte(source, span.end());
+    while end < source.len() && source.as_bytes()[end] == b'\n' {
+        end += 1;
+    }
+    start..end
+}
+
+fn extract_field_directive_marker_name(item_impl: &syn::ItemImpl) -> Option<String> {
+    let (_, trait_path, _) = item_impl.trait_.as_ref()?;
+    let last = trait_path.segments.last()?;
+    if last.ident != "FieldDirective" && last.ident != "InputDirective" {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    let GenericArgument::Type(Type::Path(first_ty)) = args.args.first()? else {
+        return None;
+    };
+    let marker = first_ty.path.segments.last()?.ident.unraw().to_string();
+    Some(marker)
+}
+
+fn is_untouched_directive_impl_clean(item_impl: &syn::ItemImpl) -> bool {
+    if !item_impl.attrs.is_empty() || item_impl.items.len() != 1 {
+        return false;
+    }
+    let syn::ImplItem::Fn(method) = &item_impl.items[0] else {
+        return false;
+    };
+    if !method.attrs.is_empty()
+        || (method.sig.ident != "around" && method.sig.ident != "apply")
+        || method.block.stmts.len() != 1
+    {
+        return false;
+    }
+    let mac = match &method.block.stmts[0] {
+        syn::Stmt::Expr(syn::Expr::Macro(m), None) => &m.mac,
+        syn::Stmt::Macro(m) => &m.mac,
+        _ => return false,
+    };
+    mac.path.leading_colon.is_some()
+        && mac
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.unraw().to_string())
+            .eq(["core", "unimplemented"].map(str::to_owned))
+        && mac.tokens.is_empty()
+}
+
+fn is_untouched_directive_struct(item_struct: &syn::ItemStruct) -> bool {
+    matches!(item_struct.fields, syn::Fields::Unit)
+}
+
+fn collect_stale_directive_edits(
+    parsed: &syn::File,
+    existing_source: &str,
+    directives_path: &Path,
+    expected_sdl: &BTreeSet<&str>,
+    expected_structs: &BTreeSet<&str>,
+) -> Result<(Vec<Edit>, BTreeSet<String>), BuildError> {
+    let mut present_structs = BTreeSet::new();
+    let mut stale_struct_names = BTreeSet::new();
+    let mut edits = Vec::new();
+
+    for item in &parsed.items {
+        let Item::Impl(item_impl) = item else {
+            continue;
+        };
+        let Some(marker) = extract_field_directive_marker_name(item_impl) else {
+            continue;
+        };
+        if expected_sdl.contains(marker.as_str()) {
+            continue;
+        }
+        if !is_untouched_directive_impl_clean(item_impl) {
+            return Err(BuildError::ResolverSource {
+                path: directives_path.to_path_buf(),
+                source: syn::Error::new(
+                    item_impl.span(),
+                    format!(
+                        "Directive '@{marker}' was removed from SDL, but its FieldDirective implementation has been edited. Remove or migrate it manually."
+                    ),
+                ),
+            });
+        }
+        edits.push(Edit {
+            range: directive_item_range(existing_source, item_impl.span()),
+            replacement: String::new(),
+        });
+        stale_struct_names.insert(crate::directives::directive_struct_name(&marker));
+    }
+
+    for item in &parsed.items {
+        let Item::Struct(item_struct) = item else {
+            continue;
+        };
+        let name = item_struct.ident.unraw().to_string();
+        let is_stale =
+            stale_struct_names.contains(&name) && !expected_structs.contains(name.as_str());
+        if is_stale && is_untouched_directive_struct(item_struct) {
+            edits.push(Edit {
+                range: directive_item_range(existing_source, item_struct.span()),
+                replacement: String::new(),
+            });
+        } else if !is_stale {
+            present_structs.insert(name);
+        }
+    }
+
+    Ok((edits, present_structs))
+}
+
+fn append_missing_directive_stubs(
+    updated: &mut String,
+    runtime_directives: &[crate::directives::RuntimeDirective],
+    present_structs: &BTreeSet<String>,
+) {
+    let missing: Vec<_> = runtime_directives
+        .iter()
+        .filter(|d| !present_structs.contains(&d.struct_name))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    if !updated.trim().is_empty() {
+        updated.push('\n');
+    }
+    updated.push_str(
+        &missing
+            .iter()
+            .map(|d| render_directive_stub(d))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+}
+
+fn reconcile_directives_source(
+    root: &Path,
+    entry_path: &Path,
+    runtime_directives: &[crate::directives::RuntimeDirective],
+    writes: &mut Vec<PlannedWrite>,
+    watched_paths: &mut BTreeSet<PathBuf>,
+) -> Result<(Option<PathBuf>, bool), BuildError> {
+    let directory = if entry_path.ends_with("mod.rs") {
+        entry_path.parent().unwrap_or(Path::new("")).to_owned()
+    } else {
+        entry_path.with_extension("")
+    };
+    let directives_path = directory.join("directives.rs");
+    let existing = if source_exists(&directives_path)? {
+        watched_paths.insert(directives_path.clone());
+        read_existing(root, &directives_path)?
+    } else {
+        None
+    };
+
+    if runtime_directives.is_empty() && existing.is_none() {
+        return Ok((None, false));
+    }
+
+    let dir_needed = if !source_exists(&directory)? {
+        Some(directory.clone())
+    } else {
+        None
+    };
+
+    let Some(existing_source) = existing else {
+        watched_paths.insert(directives_path.clone());
+        let rendered = runtime_directives
+            .iter()
+            .map(render_directive_stub)
+            .collect::<Vec<_>>()
+            .join("\n");
+        writes.push(PlannedWrite {
+            path: directives_path,
+            original: None,
+            updated: Some(rendered),
+            permissions: None,
+        });
+        return Ok((dir_needed, true));
+    };
+
+    let parsed =
+        syn::parse_file(&existing_source).map_err(|source| BuildError::ResolverSource {
+            path: directives_path.clone(),
+            source,
+        })?;
+
+    let expected_sdl: BTreeSet<&str> = runtime_directives
+        .iter()
+        .map(|d| d.sdl_name.as_str())
+        .collect();
+    let expected_structs: BTreeSet<&str> = runtime_directives
+        .iter()
+        .map(|d| d.struct_name.as_str())
+        .collect();
+    let (edits, present_structs) = collect_stale_directive_edits(
+        &parsed,
+        &existing_source,
+        &directives_path,
+        &expected_sdl,
+        &expected_structs,
+    )?;
+
+    let mut updated = if edits.is_empty() {
+        existing_source.clone()
+    } else {
+        apply_edits(&existing_source, 0, proc_macro2::Span::call_site(), edits).map_err(
+            |source| BuildError::ResolverSource {
+                path: directives_path.clone(),
+                source,
+            },
+        )?
+    };
+    append_missing_directive_stubs(&mut updated, runtime_directives, &present_structs);
+
+    if runtime_directives.is_empty() && updated.trim().is_empty() {
+        writes.push(PlannedWrite {
+            path: directives_path,
+            original: Some(existing_source),
+            updated: None,
+            permissions: None,
+        });
+        return Ok((None, false));
+    }
+
+    if updated != existing_source {
+        writes.push(PlannedWrite {
+            path: directives_path,
+            original: Some(existing_source),
+            updated: Some(updated),
+            permissions: None,
+        });
+    }
+    Ok((dir_needed, true))
+}
+
+fn reconcile_directives_entry_mod(entry_source: &str, present: bool) -> String {
+    let Ok(parsed) = syn::parse_file(entry_source) else {
+        return entry_source.to_owned();
+    };
+    let existing_mod = parsed.items.iter().find_map(|item| match item {
+        Item::Mod(item_mod) if item_mod.ident == "directives" && item_mod.content.is_none() => {
+            Some(item_mod)
+        }
+        _ => None,
+    });
+    match (present, existing_mod) {
+        (true, None) => format!("pub mod directives;\n\n{entry_source}"),
+        (false, Some(item_mod)) => {
+            let range = directive_item_range(entry_source, item_mod.span());
+            let mut updated = entry_source.to_owned();
+            updated.replace_range(range, "");
+            updated
+        }
+        _ => entry_source.to_owned(),
+    }
 }
 
 #[cfg(test)]

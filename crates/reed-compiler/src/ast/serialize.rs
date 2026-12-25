@@ -16,6 +16,7 @@ pub struct Serialize<'a, T> {
 pub(crate) struct Config<'a> {
     indent_prefix: Option<&'a str>,
     initial_indent_level: usize,
+    pub(crate) excluded_directives: &'a [&'a str],
 }
 
 pub(crate) struct State<'config, 'fmt, 'fmt2> {
@@ -53,6 +54,7 @@ impl Default for Config<'_> {
         Self {
             indent_prefix: Some("  "),
             initial_indent_level: 0,
+            excluded_directives: &[],
         }
     }
 }
@@ -67,7 +69,15 @@ macro_rules! display {
 
 }
 
-impl State<'_, '_, '_> {
+impl<'config> State<'config, '_, '_> {
+    pub(crate) fn excluded_directives(&self) -> &'config [&'config str] {
+        self.config.excluded_directives
+    }
+
+    pub(crate) fn excludes_directive(&self, name: &str) -> bool {
+        self.config.excluded_directives.contains(&name)
+    }
+
     pub(crate) fn write(&mut self, str: &str) -> fmt::Result {
         self.output_empty = false;
         self.output.write_str(str)
@@ -579,6 +589,9 @@ impl InputObjectTypeExtension {
 impl DirectiveList {
     fn serialize_impl(&self, state: &mut State) -> fmt::Result {
         for dir in self {
+            if state.excludes_directive(dir.name.as_str()) {
+                continue;
+            }
             state.write(" ")?;
             dir.serialize_impl(state)?;
         }

@@ -30,6 +30,17 @@ fn main() -> Result<(), necrassrs_build::BuildError> {
 }
 ```
 
+To configure annotation-only or codegen-only custom directives, use `Builder`:
+
+```rust title="build.rs"
+fn main() -> Result<(), necrassrs_build::BuildError> {
+    necrassrs_build::Builder::new("schema")
+        .annotation_directive("tag")
+        .codegen_directive("batch")
+        .build()
+}
+```
+
 The CLI's `build.rs` also renders `BuildError::Codegen` as a source-annotated
 report and exits with status 1.
 
@@ -61,24 +72,30 @@ define a Query root.
 | `src/resolvers.rs`     | Synchronized with SDL; created when absent and written only when changed |
 
 Resolver declarations in modules reachable from `src/resolvers.rs` are also
-synchronized, and custom scalar declarations are written to
-`src/resolvers/scalars.rs`. See [Organizing Resolver Files](/docs/resolver-files/)
-for module discovery and source ownership, and
-[Custom Scalars](/docs/custom-scalars/) for scalar regeneration.
+synchronized, custom scalar declarations are written to
+`src/resolvers/scalars.rs`, and runtime directive implementations are written
+to `src/resolvers/directives.rs`. See
+[Organizing Resolver Files](/docs/resolver-files/) for module discovery and
+source ownership, [Custom Scalars](/docs/custom-scalars/) for scalar
+regeneration, and [Schema Directives](/docs/directives/) for directive
+middleware.
 
 ## Generated modules
 
-| Item                   | Contents                                                                  |
-| ---------------------- | ------------------------------------------------------------------------- |
-| `generated::SDL`       | The validated schema as SDL, for `Schema::parse_and_validate` at startup  |
-| `generated::types`     | Enums, input objects, concrete abstract result enums, and resolver `Args` |
-| `generated::fields`    | `FieldMarker` (and `Field` for resolver-backed fields) marker types       |
-| `generated::resolvers` | Root resolver marker traits, such as `QueryResolver<Context>`             |
-| `generated::dispatch`  | `SchemaDispatcher`, routing resolver calls and stored struct field reads  |
+| Item                    | Contents                                                                   |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `generated::SDL`        | The validated schema as SDL, for `Schema::parse_and_validate` at startup   |
+| `generated::types`      | Enums, input objects, concrete abstract result enums, and resolver `Args`  |
+| `generated::fields`     | `FieldMarker` (and `Field` for resolver-backed fields) marker types        |
+| `generated::directives` | `Directive` marker types and constant `args` structs (when present)        |
+| `generated::resolvers`  | Root resolver marker traits, such as `QueryResolver<Context>`              |
+| `generated::dispatch`   | `SchemaDispatcher` (and `Directives` when present), routing field dispatch |
 
 `SchemaDispatcher::new` takes the Query, Mutation, and Subscription root values
-in that order, omitting roots absent from the SDL. See [Types](/docs/types/) for
-the Rust type of each GraphQL type.
+in that order, omitting roots absent from the SDL, followed by `Directives`
+when the schema applies runtime directives. `generated::SDL` omits configured
+codegen-only directives. See [Types](/docs/types/) for the Rust type of each
+GraphQL type.
 
 ## Errors
 
@@ -90,6 +107,7 @@ the Rust type of each GraphQL type.
 | `Io`             | A filesystem operation failed, including a rejected source destination |
 | `Schema`         | SDL parsing or validation diagnostics                                  |
 | `Codegen`        | A valid schema uses a feature that generation does not support         |
+| `Configuration`  | Invalid `Builder` directive configuration                              |
 | `ResolverSource` | Resolver source could not be parsed or reconciled with the SDL         |
 
 Invalid SDL and generation errors leave resolver source untouched. Generated

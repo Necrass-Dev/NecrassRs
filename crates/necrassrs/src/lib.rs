@@ -360,6 +360,73 @@ pub trait Field: FieldMarker {
     type Args: Send;
 }
 
+/// Identifies one generated custom GraphQL schema directive and its constant argument type.
+pub trait Directive: 'static {
+    /// Directive name as written in SDL, without the leading `@`.
+    const NAME: &str;
+    /// Constant arguments constructed from SDL for each directive application.
+    type Args: Send + Sync;
+}
+
+type NextFuture<'a, O> = ::core::pin::Pin<
+    Box<dyn ::core::future::Future<Output = ::core::result::Result<O, ResolverError>> + Send + 'a>,
+>;
+type NextFn<'a, O> = Box<dyn FnOnce() -> NextFuture<'a, O> + Send + 'a>;
+
+/// Continuation invoking the next inner directive or the underlying field resolver.
+///
+/// Dropping `Next` without calling [`Next::run`] short-circuits field execution.
+pub struct Next<'a, O: 'a>(NextFn<'a, O>);
+
+impl<'a, O: 'a> Next<'a, O> {
+    /// Wraps a one-shot async continuation.
+    pub fn new<F, Fut>(f: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'a,
+        Fut: ::core::future::Future<Output = ::core::result::Result<O, ResolverError>> + Send + 'a,
+    {
+        Self(Box::new(move || Box::pin(f())))
+    }
+
+    /// Executes the inner directive or field resolver.
+    pub fn run(self) -> NextFuture<'a, O> {
+        (self.0)()
+    }
+}
+
+/// Middleware contract for a custom GraphQL schema directive applied to `FIELD_DEFINITION`.
+#[diagnostic::on_unimplemented(
+    message = "Directive `{D}` is not implemented for field `{F}` with output type `{O}`",
+    label = "unsupported field directive application"
+)]
+pub trait FieldDirective<D: Directive, F: FieldMarker + 'static, C: Sync, O: Send>:
+    Send + Sync
+{
+    /// Wraps resolution of `F`, optionally short-circuiting or transforming its output.
+    fn around<'a>(
+        &'a self,
+        context: &'a C,
+        args: &'a D::Args,
+        next: Next<'a, O>,
+    ) -> impl ::core::future::Future<Output = ::core::result::Result<O, ResolverError>> + Send + 'a;
+}
+
+/// Validator and transformer contract for a custom GraphQL schema directive applied to
+/// `ARGUMENT_DEFINITION` or `INPUT_FIELD_DEFINITION`.
+#[diagnostic::on_unimplemented(
+    message = "Input directive `{D}` is not implemented for type `{T}`",
+    label = "unsupported input directive application"
+)]
+pub trait InputDirective<D: Directive, T: Send, C: Sync>: Send + Sync {
+    /// Validates or mutates the coerced input `value` before field middleware and resolvers run.
+    fn apply<'a>(
+        &'a self,
+        context: &'a C,
+        args: &'a D::Args,
+        value: &'a mut T,
+    ) -> impl ::core::future::Future<Output = ::core::result::Result<(), ResolverError>> + Send + 'a;
+}
+
 /// An opt-in wrapper for a stored Object struct field that may fail or be skipped when unselected.
 #[derive(Debug, Clone)]
 pub enum Stored<T> {
