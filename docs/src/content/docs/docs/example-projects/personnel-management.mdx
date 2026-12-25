@@ -3,6 +3,8 @@ title: Personnel Management System
 description: Build a GraphQL personnel system with Objects, Interfaces, Unions, recursive relationships, Context, and partial errors.
 ---
 
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
 This tutorial builds a personnel management system on top of the server workflow
 introduced in the [Tutorial](/docs/tutorial/). Starting from a single
 `Query.operator` entry point, you progressively expand the `Operator` Object
@@ -52,14 +54,29 @@ Each section follows the same workflow:
 
 ## Create a fresh application
 
-Install the CLI as described in the [installation guide](/docs/installation/),
-then create a new Axum application:
+Install the CLI as described in the [Quickstart](/docs/quickstart/#install-the-cli),
+then create a new application:
+
+<Tabs syncKey="framework">
+  <TabItem label="Axum">
 
 ```sh
 necrass init personnel-system --framework axum
 cd personnel-system
 cargo build
 ```
+
+  </TabItem>
+  <TabItem label="Actix Web">
+
+```sh
+necrass init personnel-system --framework actix
+cd personnel-system
+cargo build
+```
+
+  </TabItem>
+</Tabs>
 
 The initialized application already registers `/graphql` for GraphQL HTTP
 requests and `/graphiql` for the bundled GraphiQL playground, along with a
@@ -894,6 +911,9 @@ pub struct PersonnelFile {
 In `src/main.rs`, replace the unit Context inside `graphql` with
 `resolvers::RequestContext`:
 
+<Tabs syncKey="framework">
+  <TabItem label="Axum">
+
 ```rust title="src/main.rs" del={5} ins={6-8}
 async fn graphql(
     State(state): State<Arc<AppState>>,
@@ -915,6 +935,34 @@ async fn graphql(
     )
 }
 ```
+
+  </TabItem>
+  <TabItem label="Actix Web">
+
+```rust title="src/main.rs" del={5} ins={6-8}
+async fn graphql(
+    state: web::Data<AppState>,
+    GraphQLRequest(request): GraphQLRequest,
+) -> GraphQLResponse {
+    let context = ();
+    let context = resolvers::RequestContext {
+        can_read_confidential: false,
+    };
+    GraphQLResponse(
+        necrassrs::execute_with_options(
+            &state.schema,
+            &request,
+            &state.dispatcher,
+            &context,
+            state.execution_options,
+        )
+        .await,
+    )
+}
+```
+
+  </TabItem>
+</Tabs>
 
 The other resolvers can remain generic over `C: Sync`. `Operator.files` is the
 exception: replace its generic Context parameter with `RequestContext` so it can

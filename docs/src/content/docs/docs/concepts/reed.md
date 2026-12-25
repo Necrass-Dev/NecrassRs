@@ -41,7 +41,7 @@ The [conformance tests](https://github.com/Necrass-Dev/NecrassRs/blob/main/crate
 and [clause checks](https://github.com/Necrass-Dev/NecrassRs/blob/main/crates/reed-compiler/tests/clause_inventory.rs)
 check the compiler against this baseline. [Issue #18](https://github.com/Necrass-Dev/NecrassRs/issues/18)
 tracks integrated conformance work. HTTP and streaming transport behavior is a
-separate contract documented in [Integration](/docs/integration/).
+separate contract documented in [HTTP Integration](/docs/http-integration/).
 
 In two rules, the prose and the formal algorithm of the September 2026 text give
 different answers. In

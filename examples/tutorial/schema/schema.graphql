@@ -1,25 +1,26 @@
-enum Status {
+enum TaskStatus {
   OPEN
-  CLOSED
+  DONE
 }
 
-input Filter {
-  status: Status = OPEN
-  limit: Int
-  next: Filter
-  children: [Filter!]
+type Member {
+  id: ID!
+  name: String!
 }
 
-input Locator @oneOf {
-  id: ID
-  name: String
+type Task {
+  id: ID!
+  title: String!
+  status: TaskStatus!
+  assignee: Member
 }
 
 type Query {
-  statuses(filter: Filter = {}): [Status!]!
-  label(locator: Locator!): String!
+  tasks: [Task!]!
+  task(id: ID!): Task
 }
 
 type Mutation {
-  increment(by: Int!): Int!
+  createTask(title: String!, assigneeId: ID): Task!
+  completeTask(id: ID!): Task!
 }

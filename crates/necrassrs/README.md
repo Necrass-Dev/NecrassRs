@@ -33,7 +33,7 @@ Run `necrass` without arguments in a terminal to choose the project directory, p
 
 Open [GraphiQL](http://127.0.0.1:3000/graphiql) and run `{ hello(name: "Sheri") }`. The response is `{"data":{"hello":"Hello, Sheri"}}`.
 
-Follow the [installation and first-request guide](https://necrass.rs/docs/installation/) for prerequisites, interactive setup, framework selection, and curl examples. See [Introspection and GraphiQL](https://necrass.rs/docs/graphiql/) for deployment settings.
+Follow the [Quickstart](https://necrass.rs/docs/quickstart/) for prerequisites, interactive setup, framework selection, and curl examples. See [Introspection and GraphiQL](https://necrass.rs/docs/graphiql/) for deployment settings.
 
 ## From schema to resolver
 
@@ -72,7 +72,7 @@ impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::hello, C> for
 
 The application owns routing and request Context construction. At runtime, NecrassRs validates the request, dispatches selected fields to resolvers, and builds the GraphQL response. Return `ResolverError` for ordinary application errors.
 
-Follow the [tutorial](https://necrass.rs/docs/tutorial/) to define a schema, implement resolvers, and query a running web server. Continue with the [Personnel Management System](https://necrass.rs/docs/personnel-management/) for Object, Interface, and Union results. See [Organizing Resolver Files](https://necrass.rs/docs/resolver-files/) to split implementations across Rust modules, and [Types](https://necrass.rs/docs/types/) for Rust type mappings, input defaults and presence, OneOf, and recursive inputs.
+Follow the [tutorial](https://necrass.rs/docs/tutorial/) to define a schema, implement resolvers, and query a running web server. Continue with the [Personnel Management System](https://necrass.rs/docs/personnel-management/) for Object, Interface, and Union results. See [Organizing Resolver Files](https://necrass.rs/docs/resolver-files/) to split implementations across Rust modules, and [Type Mappings](https://necrass.rs/docs/type-mappings/) for Rust type mappings, input defaults and presence, OneOf, and recursive inputs.
 
 ## Everyday development
 
@@ -102,7 +102,7 @@ The starter configures `panic = "abort"` for development and release builds. Cal
 - [Axum server example](https://github.com/Necrass-Dev/NecrassRs/tree/main/examples/axum-server): run a workspace example and explore requests, errors, and manual setup details.
 - [Actix server example](https://github.com/Necrass-Dev/NecrassRs/tree/main/examples/actix-server): run generated resolvers through Actix Web with built-in GraphiQL.
 - [Custom Scalars](https://necrass.rs/docs/custom-scalars/): define scalar storage, coercion, and serialization.
-- [Integration](https://necrass.rs/docs/integration/): integrate the execution core and HTTP adapters manually.
+- [HTTP Integration](https://necrass.rs/docs/http-integration/): integrate the execution core and HTTP adapters manually.
 
 ## License
 

@@ -4,8 +4,10 @@ description: GraphQL-to-Rust type mappings, custom scalars, input presence, defa
 ---
 
 NecrassRs generates Rust argument and result types from your GraphQL SDL. This
-page describes those types and the values a resolver receives. For a complete
-web server example, follow the [Tutorial](/docs/tutorial/).
+page describes those types and the values a resolver receives. For practical
+usage patterns, see [Objects & Resolvers](/docs/objects-and-resolvers/) and
+[Arguments & Inputs](/docs/arguments-and-inputs/). For a complete web server
+example, follow the [Tutorial](/docs/tutorial/).
 
 The generated API currently supports built-in and custom scalar results, enum
 results, ordinary and OneOf input objects, owned Object results, Interface and
@@ -185,7 +187,27 @@ undefined state.
 
 ### Input presence and defaults
 
-Using the `Filter` and `statuses` definitions from the tutorial:
+Given this schema:
+
+```graphql
+enum Status {
+  OPEN
+  CLOSED
+}
+
+input Filter {
+  status: Status = OPEN
+  limit: Int
+  next: Filter
+  children: [Filter!]
+}
+
+type Query {
+  statuses(filter: Filter = {}): [Status!]!
+}
+```
+
+The `statuses` resolver receives these values:
 
 | Input                                  | Resolver value                                          |
 | -------------------------------------- | ------------------------------------------------------- |
@@ -202,18 +224,36 @@ argument default. Unknown input fields are rejected before resolver dispatch.
 
 ## OneOf inputs
 
-The tutorial's `Locator` input is generated as an enum with `id(Id)` and
-`name(String)` variants. The selected payload has no `GraphQLInput` wrapper.
-Exactly one non-null entry is required: `{id: "001"}` is valid, while `{}`,
-`{id: null}`, and `{id: "001", name: "Sheri"}` are invalid. OneOf schema fields
-cannot be non-null or have defaults. A variable used directly as a member value
-must have a compatible non-null variable type.
+A `@oneOf` input object accepts exactly one of its fields:
+
+```graphql
+input Locator @oneOf {
+  id: ID
+  name: String
+}
+```
+
+`Locator` is generated as an enum with `id(Id)` and `name(String)` variants. The
+selected payload has no `GraphQLInput` wrapper. Exactly one non-null entry is
+required: `{id: "001"}` is valid, while `{}`, `{id: null}`, and
+`{id: "001", name: "Sheri"}` are invalid. OneOf schema fields cannot be non-null
+or have defaults. A variable used directly as a member value must have a compatible
+non-null variable type.
 
 ## Recursive inputs
 
-In the tutorial's `Filter`, `next` uses `GraphQLInput<Box<Filter>>`; `children`
-uses `GraphQLInput<Vec<Filter>>`. Lists already provide indirection. The generator
+An input object can refer to itself:
+
+```graphql
+input Filter {
+  next: Filter
+  children: [Filter!]
+}
+```
+
+Here `next` uses `GraphQLInput<Box<Filter>>`; `children` uses
+`GraphQLInput<Vec<Filter>>`. Lists already provide indirection. The generator
 boxes nullable singular edges within recursive components, including mutual
-recursion and OneOf payloads. Non-null and non-cyclic edges stay inline. Recursive
-OneOf payloads use `Box<T>`, without another presence wrapper. GraphQL schema and
-default-cycle validation are separate from this Rust layout analysis.
+recursion and OneOf payloads. Non-null and non-cyclic edges stay inline.
+Recursive OneOf payloads use `Box<T>`, without another presence wrapper. GraphQL
+schema and default-cycle validation are separate from this Rust layout analysis.

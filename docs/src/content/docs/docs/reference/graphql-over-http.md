@@ -9,7 +9,7 @@ over HTTP. This page describes the current source checkout against the
 Published package versions may differ. This is a support contract, not a claim
 that every normative clause or deployment configuration has been verified.
 
-See [Integration](/docs/integration/) for route registration, middleware, and
+See [HTTP Integration](/docs/http-integration/) for route registration, middleware, and
 application-owned Context construction.
 
 ## Responsibilities
@@ -64,7 +64,7 @@ request batching is not provided.
 Axum requires the `negotiate_response` route middleware for negotiation. Without
 it, `GraphQLResponse` uses `application/json`; its status classification is
 unchanged. Actix's responder reads the request headers directly. See the
-[framework setup instructions](/docs/integration/#using-an-adapter).
+[framework setup instructions](/docs/http-integration/#using-an-adapter).
 
 The adapters serialize UTF-8 JSON but do not explicitly append `charset=utf-8`
 to GraphQL response content types. The specification defaults these media types

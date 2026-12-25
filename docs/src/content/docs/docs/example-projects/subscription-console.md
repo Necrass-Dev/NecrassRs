@@ -10,7 +10,7 @@ operation rules, resolver contracts, and error behavior used below.
 
 ## Create a project
 
-Install the CLI as described in [Installation](/docs/installation/#install-the-cli),
+Install the CLI as described in [Quickstart](/docs/quickstart/#install-the-cli),
 then create a project:
 
 ```sh

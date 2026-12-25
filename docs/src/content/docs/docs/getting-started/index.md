@@ -3,57 +3,90 @@ title: "What is NecrassRs?"
 description: An SDL-first GraphQL server framework that turns your schema into Rust resolver contracts.
 ---
 
-NecrassRs is an SDL-first GraphQL server framework for Rust. You define your
-public API in GraphQL Schema Definition Language (SDL), and NecrassRs turns that
-schema into Rust types, resolver contracts, and dispatch code during Cargo builds.
-You implement the resolver bodies with your application's logic.
+NecrassRs is an SDL-first GraphQL server framework for Rust. You write the public
+API in GraphQL Schema Definition Language (SDL), and ordinary Cargo builds turn
+it into Rust types and resolver traits for you to implement.
 
-The schema describes what clients can request. Rust implements how those requests
-are fulfilled. Your application runs the web server, registers the GraphQL
-endpoint, and supplies the Context that resolvers need for each request.
+## Why SDL-first in Rust?
 
-## Why NecrassRs?
+Frontend and backend developers need to read the same API contract: what data
+is available, how it is shaped, and which values can be null. SDL expresses that
+contract in GraphQL's own language, so nobody has to infer it from Rust code.
 
-GraphQL is most useful when frontend and backend developers can read the same
-public API contract: what data is available, how it is shaped, and which
-constraints apply. When that contract is inferred from Rust code, its source is
-tied to the host language instead of being expressed in GraphQL's own schema
-language.
+The work is split in two:
 
-NecrassRs makes GraphQL SDL the source of truth. Cargo builds turn that
-language-independent contract into Rust types, resolver contracts, and dispatch
-code. This reduces repetitive declarations and catches mismatches between the
-schema and its Rust implementation at compile time, while leaving application
-developers to write the business logic in ordinary Rust resolver bodies.
+- **NecrassRs** generates Rust contracts from the schema with `necrassrs-build`,
+  keeps the declarations in `src/resolvers.rs` in step with it, and executes
+  requests. The Rust compiler reports resolvers that no longer match the schema.
+- **Your application** owns the business logic, the per-request `Context`, and
+  the HTTP server.
+
+## At a glance
+
+Define a field in SDL:
+
+```graphql title="schema/schema.graphql"
+type Query {
+  hello(name: String!): String!
+}
+```
+
+`cargo build` adds the matching declaration to your resolver source, and you
+write the body:
+
+```rust title="src/resolvers.rs"
+pub struct Query;
+
+impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for Query {}
+
+impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::hello, C> for Query {
+    type Output = String;
+
+    async fn resolve(
+        &self,
+        _context: &C,
+        args: crate::generated::types::Query::hello::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        Ok(format!("Hello, {}", args.name))
+    }
+}
+```
+
+The query `{ hello(name: "Sheri") }` returns
+`{"data":{"hello":"Hello, Sheri"}}`. This is the project that `necrass init`
+creates; the [Quickstart](/docs/quickstart/) runs it.
 
 ## Key features
 
-- **SDL-first API definition.** Define fields, arguments, and types in GraphQL
-  SDL. NecrassRs derives Rust contracts from that schema.
-- **Cargo-integrated generation.** Your build script invokes `necrassrs-build`
-  during ordinary Cargo builds. After project initialization, schema changes do
-  not require a separate CLI generation command.
-- **Resolver source synchronization.** Builds create new resolver stubs and preserve
-  the bodies of retained fields. Deleted or renamed fields remove untouched
-  generated stubs; an edited body, attribute, or comment stops synchronization
-  until you remove or migrate it. Unrelated application code is preserved.
-- **Typed async resolvers.** Generated argument types and resolver traits connect
-  GraphQL inputs and results to Rust types. The compiler checks implementations
-  against those contracts, and async methods can borrow request Context.
-- **Application-owned HTTP integration.** Adapters handle GraphQL request
-  extraction and response conversion. Your application chooses routes,
-  middleware, shared state, and how to construct Context. The execution core is
-  independent of the HTTP framework.
+- **SDL-first API contract.** Fields, arguments, types, and nullability come from
+  the schema. Rust code is never synchronized back into SDL.
+- **Generation inside Cargo.** Schema changes take effect on the next
+  `cargo build`, with no separate codegen command. Your resolver bodies are
+  preserved; see [How It Works](/docs/how-it-works/) and
+  [Organizing Resolver Files](/docs/resolver-files/).
+- **Stored fields and typed async resolvers.** Plain data lives in Rust struct
+  fields. Fields that need arguments or a lookup get async resolvers with
+  generated argument types.
+- **Schema directives and predictable batching.** Custom
+  [directives](/docs/directives/) become typed Rust middleware. Sibling resolvers
+  are first polled in the same round, so a
+  [data loader](/docs/batch-loading/) can combine their lookups.
+- **Application-owned HTTP integration.** Axum and Actix Web adapters convert
+  requests and responses. You keep control of routes, middleware, and shared
+  state; see [HTTP Integration](/docs/http-integration/).
 
-:::caution[Under active development]
-The generated API supports built-in and application-owned custom scalars, enum
-results, ordinary and OneOf input objects, owned Object results, Interface and
-Union results, nullable and list forms, recursive input and Object relationships,
-and generated query, mutation, and subscription routing. Borrowed Object results
-and subscription transports remain unsupported. These pages describe the current source
-checkout. Consult the published package's
-[docs.rs API reference](https://docs.rs/necrassrs/) when using a released version.
-:::
+## Current support
+
+NecrassRs is pre-1.0 and under active development.
+
+| Area                      | Supported                                                                                                                                                       | Not supported                                                           |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Types and inputs          | Built-in and custom scalars, enums, ordinary and `@oneOf` input objects, omitted/null/value states with `GraphQLInput`, and nullable, list, and recursive forms | —                                                                       |
+| Output types              | Owned Objects with stored fields and child selection lookahead, Interfaces, and Unions                                                                          | Borrowed Object results                                                 |
+| Operations and middleware | Query, Mutation, and Subscription routing, custom field and input directives, per-tick batching, and optional `tracing` spans                                   | Built-in subscription network transports; your application supplies one |
+
+These pages describe the current source checkout. For a released version, use its
+[docs.rs API reference](https://docs.rs/necrassrs/).
 
 ## Namesake
 
@@ -65,9 +98,10 @@ Special thanks to [XiNiHa](https://xiniha.dev/#about) for his contributions to N
 
 ## Next steps
 
-- [Installation](/docs/installation/): install the CLI and run a starter server.
-- [Tutorial](/docs/tutorial/): build a GraphQL web server and send queries and
-  mutations with GraphiQL or HTTP.
-- [Schema-first Workflow](/docs/schema-first-workflow/): how SDL, generated
-  contracts, application code, and the runtime divide responsibility.
-- [Reed](/docs/reed/): learn about the GraphQL compiler toolkit used by NecrassRs.
+1. [Quickstart](/docs/quickstart/): install the CLI, run a server, and send a
+   request.
+2. [How It Works](/docs/how-it-works/): learn what is generated, what you own, and
+   when resolvers run.
+3. [Tutorial](/docs/tutorial/): build a GraphQL server step by step.
+4. [Objects & Resolvers](/docs/objects-and-resolvers/): model your own data and
+   the relationships between types.

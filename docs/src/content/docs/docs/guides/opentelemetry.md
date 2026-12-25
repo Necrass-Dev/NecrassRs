@@ -294,7 +294,7 @@ cargo run --manifest-path examples/actix-server/Cargo.toml
 ```
 
 Axum listens on port 3000 and Actix Web on 3001. Send GraphQL requests as described
-in [Integration](/docs/integration/). The GraphQL operation inherits the active
+in [HTTP Integration](/docs/http-integration/). The GraphQL operation inherits the active
 HTTP span; HTTP span names and kinds are controlled by the middleware.
 
 An HTTP parent span by itself does not establish distributed context propagation.

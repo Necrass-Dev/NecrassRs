@@ -94,7 +94,7 @@ middleware.
 `SchemaDispatcher::new` takes the Query, Mutation, and Subscription root values
 in that order, omitting roots absent from the SDL, followed by `Directives`
 when the schema applies runtime directives. `generated::SDL` omits configured
-codegen-only directives. See [Types](/docs/types/) for the Rust type of each
+codegen-only directives. See [Type Mappings](/docs/type-mappings/) for the Rust type of each
 GraphQL type.
 
 ## Errors

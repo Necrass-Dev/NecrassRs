@@ -1,41 +1,63 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::{Router, extract::State, routing::get};
 use necrassrs::{Schema, Valid};
 use necrassrs_axum::{GraphQLRequest, GraphQLResponse, graphiql_html, negotiate_response};
 
 mod generated;
+mod options;
 mod resolvers;
 
+use resolvers::Board;
+
 pub struct Context {
-    counter: Mutex<i32>,
+    pub board: Arc<Mutex<Board>>,
+}
+
+impl Context {
+    pub fn lock_board(&self) -> Result<MutexGuard<'_, Board>, necrassrs::ResolverError> {
+        self.board
+            .lock()
+            .map_err(|_| necrassrs::ResolverError::new("Board is unavailable"))
+    }
 }
 
 struct AppState {
     schema: Valid<Schema>,
     dispatcher: generated::dispatch::SchemaDispatcher<resolvers::Query, resolvers::Mutation>,
-    context: Context,
+    execution_options: necrassrs::ExecutionOptions,
+    board: Arc<Mutex<Board>>,
 }
 
 async fn graphql(
     State(state): State<Arc<AppState>>,
     GraphQLRequest(request): GraphQLRequest,
 ) -> GraphQLResponse {
+    let context = Context {
+        board: Arc::clone(&state.board),
+    };
     GraphQLResponse(
-        necrassrs::execute(&state.schema, &request, &state.dispatcher, &state.context).await,
+        necrassrs::execute_with_options(
+            &state.schema,
+            &request,
+            &state.dispatcher,
+            &context,
+            state.execution_options,
+        )
+        .await,
     )
 }
 
 fn app() -> Router {
     let schema = Schema::parse_and_validate(generated::SDL, "embedded.graphql").unwrap();
-    let dispatcher =
-        generated::dispatch::SchemaDispatcher::new(resolvers::Query, resolvers::Mutation);
     let state = Arc::new(AppState {
         schema,
-        dispatcher,
-        context: Context {
-            counter: Mutex::new(0),
-        },
+        dispatcher: generated::dispatch::SchemaDispatcher::new(
+            resolvers::Query,
+            resolvers::Mutation,
+        ),
+        execution_options: options::execution_options(),
+        board: Arc::new(Mutex::new(Board::seeded())),
     });
     Router::new()
         .route(
@@ -81,11 +103,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tutorial_queries_and_mutations_execute() {
-        let app = app();
+    async fn seeded_tasks_resolve_stored_fields_and_assignees() {
         let (status, response) = execute(
-            &app,
-            "{ defaults: statuses nullFilter: statuses(filter: null) closed: statuses(filter: { status: CLOSED }) label(locator: { id: 42 }) }",
+            &app(),
+            r#"{
+                tasks { id title status assignee { id name } }
+                task(id: "2") { title }
+                missing: task(id: "404") { title }
+            }"#,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -93,25 +118,128 @@ mod tests {
             response,
             json!({
                 "data": {
-                    "defaults": ["OPEN"],
-                    "nullFilter": [],
-                    "closed": ["CLOSED"],
-                    "label": "42"
+                    "tasks": [
+                        {
+                            "id": "1",
+                            "title": "Write the schema",
+                            "status": "DONE",
+                            "assignee": { "id": "alice", "name": "Alice" }
+                        },
+                        {
+                            "id": "2",
+                            "title": "Implement the resolvers",
+                            "status": "OPEN",
+                            "assignee": null
+                        }
+                    ],
+                    "task": { "title": "Implement the resolvers" },
+                    "missing": null
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn mutations_run_in_order_and_persist_across_requests() {
+        let app = app();
+        let (status, response) = execute(
+            &app,
+            r#"mutation {
+                createTask(title: "Ship it", assigneeId: "bob") {
+                    id status assignee { name }
+                }
+                completeTask(id: "3") { id status }
+            }"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            response,
+            json!({
+                "data": {
+                    "createTask": { "id": "3", "status": "OPEN", "assignee": { "name": "Bob" } },
+                    "completeTask": { "id": "3", "status": "DONE" }
                 }
             })
         );
 
         let (status, response) = execute(
             &app,
-            "mutation { first: increment(by: 2) second: increment(by: 3) }",
+            r#"mutation {
+                omitted: createTask(title: "No assignee") { id assignee { id } }
+                explicit: createTask(title: "Null assignee", assigneeId: null) { id assignee { id } }
+            }"#,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(response, json!({ "data": { "first": 2, "second": 5 } }));
+        assert_eq!(
+            response,
+            json!({
+                "data": {
+                    "omitted": { "id": "4", "assignee": null },
+                    "explicit": { "id": "5", "assignee": null }
+                }
+            })
+        );
 
-        let (status, response) = execute(&app, "mutation { increment(by: 1) }").await;
+        let (status, response) = execute(
+            &app,
+            r#"{ task(id: "3") { title status assignee { id } } tasks { id } }"#,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(response, json!({ "data": { "increment": 6 } }));
+        assert_eq!(
+            response,
+            json!({
+                "data": {
+                    "task": { "title": "Ship it", "status": "DONE", "assignee": { "id": "bob" } },
+                    "tasks": [{ "id": "1" }, { "id": "2" }, { "id": "3" }, { "id": "4" }, { "id": "5" }]
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn resolver_errors_are_reported_without_changing_the_board() {
+        let app = app();
+        for (document, field, message) in [
+            (
+                r#"mutation { completeTask(id: "404") { id } }"#,
+                "completeTask",
+                "Task not found",
+            ),
+            (
+                r#"mutation { createTask(title: "  ") { id } }"#,
+                "createTask",
+                "Task title cannot be empty",
+            ),
+            (
+                r#"mutation { createTask(title: "Ship it", assigneeId: "mallory") { id } }"#,
+                "createTask",
+                "Unknown member",
+            ),
+        ] {
+            let (status, response) = execute(&app, document).await;
+            assert_eq!(status.as_u16(), 294);
+            assert_eq!(
+                response,
+                json!({
+                    "errors": [{
+                        "message": message,
+                        "locations": [{ "line": 1, "column": 12 }],
+                        "path": [field]
+                    }],
+                    "data": null
+                })
+            );
+        }
+
+        let (status, response) = execute(&app, "{ tasks { id } }").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            response,
+            json!({ "data": { "tasks": [{ "id": "1" }, { "id": "2" }] } })
+        );
     }
 
     #[tokio::test]

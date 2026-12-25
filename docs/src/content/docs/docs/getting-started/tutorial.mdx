@@ -1,0 +1,704 @@
+---
+title: Tutorial
+description: Build a task board GraphQL API with stored fields, resolvers, a related Object, mutations, per-request Context, and resolver errors.
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+In this tutorial, you will build a small task board API in three steps: query
+tasks, connect each task to a member, and change tasks through mutations. Along
+the way you will see which fields NecrassRs reads directly from a Rust struct,
+which fields need a resolver, and how resolvers reach application state.
+
+The completed Axum project is available in
+[`examples/tutorial`](https://github.com/Necrass-Dev/NecrassRs/tree/main/examples/tutorial).
+
+## Create the project
+
+[Install the CLI](/docs/quickstart/#install-the-cli), then create a project for
+your web framework:
+
+<Tabs syncKey="framework">
+  <TabItem label="Axum">
+
+```sh
+necrass init my-api --framework axum
+cd my-api
+```
+
+  </TabItem>
+  <TabItem label="Actix Web">
+
+```sh
+necrass init my-api --framework actix
+cd my-api
+```
+
+  </TabItem>
+</Tabs>
+
+The generated server already accepts GraphQL requests at `/graphql` and serves
+GraphiQL, an interactive query editor, at `/graphiql`. You will not touch
+`src/main.rs` until step 3.
+
+## Step 1: Query an Object
+
+Replace `schema/schema.graphql` with:
+
+```graphql title="schema/schema.graphql"
+enum TaskStatus {
+  OPEN
+  DONE
+}
+
+type Task {
+  id: ID!
+  title: String!
+  status: TaskStatus!
+}
+
+type Query {
+  tasks: [Task!]!
+  task(id: ID!): Task
+}
+```
+
+The new schema has no `Query.hello`, so remove its starter implementation from
+`src/resolvers.rs`. The build only deletes untouched `unimplemented!()` stubs. It
+stops with an error rather than delete a resolver that has a working body:
+
+```rust title="src/resolvers.rs" del={5-15}
+pub struct Query;
+
+impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for Query {}
+
+impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::hello, C> for Query {
+    type Output = String;
+
+    async fn resolve(
+        &self,
+        _context: &C,
+        args: crate::generated::types::Query::hello::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        Ok(format!("Hello, {}", args.name))
+    }
+}
+```
+
+Run `cargo build`, then open `src/resolvers.rs` again. The build added a struct
+for `Task`:
+
+```rust title="src/resolvers.rs"
+#[allow(non_camel_case_types, non_snake_case)]
+pub struct Task {
+    pub id: necrassrs::Id,
+    pub title: String,
+    pub status: crate::generated::types::TaskStatus,
+}
+```
+
+These are **stored fields**. They take no arguments and return scalars or enums,
+so NecrassRs reads them from the struct and you write no code for them.
+
+`Query.task` and `Query.tasks` return Objects, so each received a `Resolver`
+implementation with an `unimplemented!()` body. Add some data at the end of the
+file:
+
+```rust title="src/resolvers.rs"
+fn seed_tasks() -> Vec<Task> {
+    vec![
+        Task {
+            id: necrassrs::Id::from("1"),
+            title: "Write the schema".to_owned(),
+            status: crate::generated::types::TaskStatus::DONE,
+        },
+        Task {
+            id: necrassrs::Id::from("2"),
+            title: "Implement the resolvers".to_owned(),
+            status: crate::generated::types::TaskStatus::OPEN,
+        },
+    ]
+}
+```
+
+Then replace the two stub bodies, renaming `_args` to `args` where it is used:
+
+```rust title="src/resolvers.rs" del={7,10,23} ins={8,11,24}
+impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::task, C> for Query {
+    type Output = Option<self::Task>;
+
+    async fn resolve(
+        &self,
+        _context: &C,
+        _args: crate::generated::types::Query::task::Args,
+        args: crate::generated::types::Query::task::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        ::core::unimplemented!()
+        Ok(seed_tasks().into_iter().find(|task| task.id == args.id))
+    }
+}
+
+impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Query::tasks, C> for Query {
+    type Output = Vec<self::Task>;
+
+    async fn resolve(
+        &self,
+        _context: &C,
+        _args: crate::generated::types::Query::tasks::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        ::core::unimplemented!()
+        Ok(seed_tasks())
+    }
+}
+```
+
+The nullable `task` field became `Option<Task>`, and the non-null list became
+`Vec<Task>`. Start the server with `cargo run`, open
+[http://127.0.0.1:3000/graphiql](http://127.0.0.1:3000/graphiql), and run:
+
+```graphql
+{
+  tasks {
+    id
+    title
+    status
+  }
+  task(id: "1") {
+    title
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "tasks": [
+      { "id": "1", "title": "Write the schema", "status": "DONE" },
+      { "id": "2", "title": "Implement the resolvers", "status": "OPEN" }
+    ],
+    "task": { "title": "Write the schema" }
+  }
+}
+```
+
+## Step 2: Connect a related Object
+
+Stop the server with Ctrl+C. Add a `Member` type and an `assignee` field to
+`schema/schema.graphql`, then run `cargo build`:
+
+```graphql title="schema/schema.graphql" ins={1-4,10}
+type Member {
+  id: ID!
+  name: String!
+}
+
+type Task {
+  id: ID!
+  title: String!
+  status: TaskStatus!
+  assignee: Member
+}
+```
+
+The build keeps your `Query` resolver bodies and appends a `Member` struct plus
+one stub, `Task.assignee`. A field that returns an Object gets a resolver, so the
+related member is looked up only when a query selects it.
+
+That resolver needs to know who the task is assigned to. Add a private
+`assignee_id` field to `Task`:
+
+```rust title="src/resolvers.rs" ins={6}
+#[allow(non_camel_case_types, non_snake_case)]
+pub struct Task {
+    pub id: necrassrs::Id,
+    pub title: String,
+    pub status: crate::generated::types::TaskStatus,
+    assignee_id: Option<String>,
+}
+```
+
+The build preserves struct fields that do not match an SDL field. Parent
+resolvers can use them to pass internal keys to child resolvers without exposing
+those keys in the API.
+
+Set the new field in `seed_tasks`: `assignee_id: Some("alice".to_owned())` for task
+`"1"` and `assignee_id: None` for task `"2"`. Add a member lookup at the end of the
+file:
+
+```rust title="src/resolvers.rs"
+fn member(id: &str) -> Option<Member> {
+    let name = match id {
+        "alice" => "Alice",
+        "bob" => "Bob",
+        _ => return None,
+    };
+    Some(Member {
+        id: necrassrs::Id::from(id),
+        name: name.to_owned(),
+    })
+}
+```
+
+In the `Task.assignee` resolver, `&self` is the parent `Task`:
+
+```rust title="src/resolvers.rs" del={9} ins={10}
+impl<C: Sync> necrassrs::Resolver<crate::generated::fields::Task::assignee, C> for self::Task {
+    type Output = Option<self::Member>;
+
+    async fn resolve(
+        &self,
+        _context: &C,
+        _args: crate::generated::types::Task::assignee::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        ::core::unimplemented!()
+        Ok(self.assignee_id.as_deref().and_then(member))
+    }
+}
+```
+
+Run `cargo run` again and query the relationship:
+
+```graphql
+{
+  tasks {
+    id
+    title
+    assignee {
+      id
+      name
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "tasks": [
+      {
+        "id": "1",
+        "title": "Write the schema",
+        "assignee": { "id": "alice", "name": "Alice" }
+      },
+      { "id": "2", "title": "Implement the resolvers", "assignee": null }
+    ]
+  }
+}
+```
+
+## Step 3: Change shared state
+
+Stop the server, append a `Mutation` type to `schema/schema.graphql`, and run
+`cargo build`:
+
+```graphql title="schema/schema.graphql"
+type Mutation {
+  createTask(title: String!, assigneeId: ID): Task!
+  completeTask(id: ID!): Task!
+}
+```
+
+The build adds a `Mutation` struct and two stubs to `src/resolvers.rs`. It then
+reports Rust errors in `src/main.rs`, because the dispatcher now needs a
+`Mutation` value as well. The changes below fix them.
+
+### Share a board
+
+So far every request builds its own task list. Move the list into a `Board` in
+`src/resolvers.rs`, and derive `Clone` for `Task` so resolvers can return copies:
+
+```rust title="src/resolvers.rs" ins={2,10-20}
+#[allow(non_camel_case_types, non_snake_case)]
+#[derive(Clone)]
+pub struct Task {
+    pub id: necrassrs::Id,
+    pub title: String,
+    pub status: crate::generated::types::TaskStatus,
+    assignee_id: Option<String>,
+}
+
+pub struct Board {
+    tasks: Vec<Task>,
+}
+
+impl Board {
+    pub fn seeded() -> Self {
+        Self {
+            tasks: seed_tasks(),
+        }
+    }
+}
+```
+
+### Build a Context for each request
+
+Resolvers reach application state through **Context**, a type you define. Replace
+`src/main.rs` with the version for your framework. The server creates one `Board`
+at startup, and the `graphql` handler builds a new `Context` that points to it for
+each request. A real application would also put request data here, such as the
+signed-in user.
+
+<Tabs syncKey="framework">
+  <TabItem label="Axum">
+
+```rust title="src/main.rs"
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::{Router, extract::State, routing::get};
+use necrassrs::{Schema, Valid};
+use necrassrs_axum::{GraphQLRequest, GraphQLResponse, graphiql_html, negotiate_response};
+
+mod generated;
+mod options;
+mod resolvers;
+
+use resolvers::Board;
+
+pub struct Context {
+    pub board: Arc<Mutex<Board>>,
+}
+
+impl Context {
+    pub fn lock_board(&self) -> Result<MutexGuard<'_, Board>, necrassrs::ResolverError> {
+        self.board
+            .lock()
+            .map_err(|_| necrassrs::ResolverError::new("Board is unavailable"))
+    }
+}
+
+struct AppState {
+    schema: Valid<Schema>,
+    dispatcher: generated::dispatch::SchemaDispatcher<resolvers::Query, resolvers::Mutation>,
+    execution_options: necrassrs::ExecutionOptions,
+    board: Arc<Mutex<Board>>,
+}
+
+async fn graphql(
+    State(state): State<Arc<AppState>>,
+    GraphQLRequest(request): GraphQLRequest,
+) -> GraphQLResponse {
+    let context = Context {
+        board: Arc::clone(&state.board),
+    };
+    GraphQLResponse(
+        necrassrs::execute_with_options(
+            &state.schema,
+            &request,
+            &state.dispatcher,
+            &context,
+            state.execution_options,
+        )
+        .await,
+    )
+}
+
+fn app() -> Router {
+    let schema = Schema::parse_and_validate(generated::SDL, "embedded.graphql").unwrap();
+    let state = Arc::new(AppState {
+        schema,
+        dispatcher: generated::dispatch::SchemaDispatcher::new(
+            resolvers::Query,
+            resolvers::Mutation,
+        ),
+        execution_options: options::execution_options(),
+        board: Arc::new(Mutex::new(Board::seeded())),
+    });
+    Router::new()
+        .route(
+            "/graphql",
+            get(graphql)
+                .post(graphql)
+                .route_layer(axum::middleware::from_fn(negotiate_response)),
+        )
+        .route("/graphiql", get(|| async { graphiql_html("/graphql") }))
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(listener, app()).await
+}
+```
+
+  </TabItem>
+  <TabItem label="Actix Web">
+
+```rust title="src/main.rs"
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use actix_web::{App, HttpServer, web};
+use necrassrs::{Schema, Valid};
+use necrassrs_actix::{GraphQLRequest, GraphQLResponse, graphiql_html};
+
+mod generated;
+mod options;
+mod resolvers;
+
+use resolvers::Board;
+
+pub struct Context {
+    pub board: Arc<Mutex<Board>>,
+}
+
+impl Context {
+    pub fn lock_board(&self) -> Result<MutexGuard<'_, Board>, necrassrs::ResolverError> {
+        self.board
+            .lock()
+            .map_err(|_| necrassrs::ResolverError::new("Board is unavailable"))
+    }
+}
+
+struct AppState {
+    schema: Valid<Schema>,
+    dispatcher: generated::dispatch::SchemaDispatcher<resolvers::Query, resolvers::Mutation>,
+    execution_options: necrassrs::ExecutionOptions,
+    board: Arc<Mutex<Board>>,
+}
+
+async fn graphql(
+    state: web::Data<AppState>,
+    GraphQLRequest(request): GraphQLRequest,
+) -> GraphQLResponse {
+    let context = Context {
+        board: Arc::clone(&state.board),
+    };
+    GraphQLResponse(
+        necrassrs::execute_with_options(
+            &state.schema,
+            &request,
+            &state.dispatcher,
+            &context,
+            state.execution_options,
+        )
+        .await,
+    )
+}
+
+fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(
+        web::resource("/graphql")
+            .route(web::post().to(graphql))
+            .route(web::get().to(graphql)),
+    )
+    .route(
+        "/graphiql",
+        web::get().to(|| async { graphiql_html("/graphql") }),
+    );
+}
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    let schema = Schema::parse_and_validate(generated::SDL, "embedded.graphql").unwrap();
+    let state = web::Data::new(AppState {
+        schema,
+        dispatcher: generated::dispatch::SchemaDispatcher::new(
+            resolvers::Query,
+            resolvers::Mutation,
+        ),
+        execution_options: options::execution_options(),
+        board: Arc::new(Mutex::new(Board::seeded())),
+    });
+
+    HttpServer::new(move || App::new().app_data(state.clone()).configure(configure))
+        .bind(("127.0.0.1", 3000))?
+        .run()
+        .await
+}
+```
+
+Actix Web runs the `HttpServer::new` closure once per worker thread. Creating
+`state` outside the closure gives every worker the same `Board`. Created inside, each
+worker would have its own.
+
+  </TabItem>
+</Tabs>
+
+### Use the Context in resolvers
+
+In `src/resolvers.rs`, import `GraphQLInput` on the first line and replace the
+generic `C` with `crate::Context` on the `Query` and `Mutation` root implementations:
+
+```rust title="src/resolvers.rs"
+use necrassrs::GraphQLInput;
+```
+
+```rust title="src/resolvers.rs"
+impl crate::generated::resolvers::QueryResolver<crate::Context> for Query {}
+```
+
+```rust title="src/resolvers.rs"
+#[allow(non_snake_case)]
+impl crate::generated::resolvers::MutationResolver<crate::Context> for self::Mutation {}
+```
+
+Replace the two `Query` resolvers so they read from the board:
+
+```rust title="src/resolvers.rs"
+impl necrassrs::Resolver<crate::generated::fields::Query::task, crate::Context> for Query {
+    type Output = Option<self::Task>;
+
+    async fn resolve(
+        &self,
+        context: &crate::Context,
+        args: crate::generated::types::Query::task::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        Ok(context
+            .lock_board()?
+            .tasks
+            .iter()
+            .find(|task| task.id == args.id)
+            .cloned())
+    }
+}
+
+impl necrassrs::Resolver<crate::generated::fields::Query::tasks, crate::Context> for Query {
+    type Output = Vec<self::Task>;
+
+    async fn resolve(
+        &self,
+        context: &crate::Context,
+        _args: crate::generated::types::Query::tasks::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        Ok(context.lock_board()?.tasks.clone())
+    }
+}
+```
+
+Leave `Task.assignee` as it is. A resolver that does not read the Context can stay
+generic over `C: Sync`.
+
+Finally, replace the two `Mutation` stubs:
+
+```rust title="src/resolvers.rs"
+impl necrassrs::Resolver<crate::generated::fields::Mutation::completeTask, crate::Context>
+    for self::Mutation
+{
+    type Output = self::Task;
+
+    async fn resolve(
+        &self,
+        context: &crate::Context,
+        args: crate::generated::types::Mutation::completeTask::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        let mut board = context.lock_board()?;
+        let task = board
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == args.id)
+            .ok_or_else(|| necrassrs::ResolverError::new("Task not found"))?;
+        task.status = crate::generated::types::TaskStatus::DONE;
+        Ok(task.clone())
+    }
+}
+
+impl necrassrs::Resolver<crate::generated::fields::Mutation::createTask, crate::Context>
+    for self::Mutation
+{
+    type Output = self::Task;
+
+    async fn resolve(
+        &self,
+        context: &crate::Context,
+        args: crate::generated::types::Mutation::createTask::Args,
+    ) -> Result<Self::Output, necrassrs::ResolverError> {
+        if args.title.trim().is_empty() {
+            return Err(necrassrs::ResolverError::new("Task title cannot be empty"));
+        }
+        let assignee_id = match args.assigneeId {
+            GraphQLInput::Value(id) if member(id.as_str()).is_none() => {
+                return Err(necrassrs::ResolverError::new("Unknown member"));
+            }
+            GraphQLInput::Value(id) => Some(id.as_str().to_owned()),
+            GraphQLInput::Undefined | GraphQLInput::Null => None,
+        };
+
+        let mut board = context.lock_board()?;
+        let task = Task {
+            id: necrassrs::Id::from((board.tasks.len() + 1).to_string()),
+            title: args.title,
+            status: crate::generated::types::TaskStatus::OPEN,
+            assignee_id,
+        };
+        board.tasks.push(task.clone());
+        Ok(task)
+    }
+}
+```
+
+`assigneeId` is nullable, so it arrives as a `GraphQLInput`, which distinguishes an
+omitted argument from an explicit `null`. Both mean "unassigned" here.
+
+Return `ResolverError` for invalid input and other expected failures. NecrassRs
+adds it to the response's `errors` list with the path of the failed field, and the
+server keeps running. Do not panic for these cases: the starter's Cargo profiles
+set `panic = "abort"`, so a panic ends the server process.
+
+### Run the mutations
+
+Run `cargo fmt` and `cargo run`, then create and complete a task. Top-level mutation
+fields run one after another in document order, so `completeTask` sees the new task:
+
+```graphql
+mutation {
+  createTask(title: "Ship it", assigneeId: "bob") {
+    id
+    status
+    assignee {
+      name
+    }
+  }
+  completeTask(id: "3") {
+    id
+    status
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "createTask": { "id": "3", "status": "OPEN", "assignee": { "name": "Bob" } },
+    "completeTask": { "id": "3", "status": "DONE" }
+  }
+}
+```
+
+Query `tasks` again and the third task is still there. The board lives in memory,
+so it resets when the server restarts. Now complete a task that does not exist:
+
+```graphql
+mutation {
+  completeTask(id: "404") {
+    id
+  }
+}
+```
+
+```json
+{
+  "errors": [
+    {
+      "message": "Task not found",
+      "locations": [{ "line": 2, "column": 3 }],
+      "path": ["completeTask"]
+    }
+  ],
+  "data": null
+}
+```
+
+`data` is `null` because `completeTask` is declared non-null (`Task!`), so its error
+propagates to the root.
+
+## Next steps
+
+- [Objects & Resolvers](/docs/objects-and-resolvers/): stored fields, resolvers, and
+  parent data.
+- [Arguments & Inputs](/docs/arguments-and-inputs/): defaults, nullable arguments,
+  and input objects.
+- [Context & Errors](/docs/context-and-errors/): request data and error responses.
+- [Organizing Resolver Files](/docs/resolver-files/): splitting `src/resolvers.rs`
+  into modules.
+- [Personnel Management System](/docs/personnel-management/): a larger project with
+  Interfaces, Unions, and authorization.

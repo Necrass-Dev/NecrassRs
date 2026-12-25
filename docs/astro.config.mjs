@@ -6,6 +6,12 @@ import mermaid from "astro-mermaid";
 export default defineConfig({
   site: "https://necrass.rs",
   trailingSlash: "always",
+  redirects: {
+    "/docs/installation/": "/docs/quickstart/",
+    "/docs/schema-first-workflow/": "/docs/how-it-works/",
+    "/docs/integration/": "/docs/http-integration/",
+    "/docs/types/": "/docs/type-mappings/",
+  },
   integrations: [
     mermaid({ enableLog: false }),
     solid(),
@@ -25,8 +31,36 @@ export default defineConfig({
               label: "What is NecrassRs?",
               slug: "docs",
             },
-            "docs/installation",
+            "docs/quickstart",
+            "docs/how-it-works",
             "docs/tutorial",
+          ],
+        },
+        {
+          label: "Guides",
+          items: [
+            {
+              label: "Resolver Basics",
+              items: [
+                "docs/objects-and-resolvers",
+                "docs/arguments-and-inputs",
+                "docs/context-and-errors",
+                "docs/resolver-files",
+              ],
+            },
+            {
+              label: "Schema & Execution",
+              items: [
+                "docs/custom-scalars",
+                "docs/directives",
+                "docs/batch-loading",
+                "docs/subscriptions",
+              ],
+            },
+            {
+              label: "Serving & Observability",
+              items: ["docs/http-integration", "docs/graphiql", "docs/opentelemetry"],
+            },
           ],
         },
         {
@@ -34,31 +68,11 @@ export default defineConfig({
           items: ["docs/personnel-management", "docs/subscription-console"],
         },
         {
-          label: "Guides",
-          items: [
-            {
-              label: "Schema & Resolvers",
-              items: [
-                "docs/custom-scalars",
-                "docs/directives",
-                "docs/resolver-files",
-                "docs/batch-loading",
-              ],
-            },
-            {
-              label: "Serving",
-              items: ["docs/integration", "docs/graphiql"],
-            },
-            "docs/subscriptions",
-            "docs/opentelemetry",
-          ],
-        },
-        {
           label: "Reference",
           items: [
-            "docs/cli",
+            "docs/type-mappings",
             "docs/build-configuration",
-            "docs/types",
+            "docs/cli",
             "docs/graphql-over-http",
             "docs/tracing-spans",
             {
@@ -71,7 +85,6 @@ export default defineConfig({
         {
           label: "Concepts",
           items: [
-            "docs/schema-first-workflow",
             "docs/execution-model",
             {
               label: "Reed",
@@ -81,6 +94,7 @@ export default defineConfig({
         },
         {
           label: "Contributing",
+          collapsed: true,
           items: ["docs/contributing", "docs/writing-an-adapter"],
         },
       ],
