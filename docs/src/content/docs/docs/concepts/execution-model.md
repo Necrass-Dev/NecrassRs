@@ -33,6 +33,29 @@ Subscriptions use `subscribe` instead. Preparation and source creation happen
 once, then execution runs for each source event; see
 [Subscriptions](/docs/subscriptions/).
 
+```mermaid
+flowchart TD
+    accTitle: NecrassRs request and per-field execution pipeline
+    accDescr: Requests go through preparation (parse, validate, select operation, coerce variables) before per-field execution. Preparation failures return a request error without data. For each selected field, argument coercion runs first, followed by any SDL-attached InputDirective chain, any SDL-attached FieldDirective chain (INTERFACE, OBJECT, then FIELD_DEFINITION), the field resolver or stored field read, and finally result completion and null propagation.
+    Req[GraphQL Request] --> Prep[Preparation<br/>Parse, validate, select operation, coerce variables]
+    Prep -->|Invalid| ReqErr[Request Error<br/>errors only, no data]
+    Prep -->|Valid| Coerce[Per-field: Argument coercion & defaults]
+    Coerce -->|Coercion error| Complete
+    Coerce --> InputDir[InputDirective chain<br/>ARGUMENT_DEFINITION -> nested INPUT_FIELD_DEFINITION<br/>only where attached in SDL]
+    InputDir -->|Err + extensions.inputPath| Complete
+    InputDir -->|Ok| FieldDir[FieldDirective chain<br/>INTERFACE -> OBJECT -> FIELD_DEFINITION<br/>only where attached in SDL]
+    FieldDir -->|Short-circuit Err| Complete
+    FieldDir -->|next.run| Target[Field Resolver / Stored field read /<br/>Subscription source stream]
+    Target -->|Ok or Err| FieldDirOut[Unwind FieldDirective chain<br/>inspect or transform output]
+    FieldDirOut --> Complete[Result completion & null propagation]
+    Complete --> Resp[GraphQL Response<br/>data + execution errors]
+```
+
+Directive chains are generated only at the fields, types, and inputs where a
+custom directive is applied in SDL—fields without directives dispatch directly
+to their resolver or stored field without middleware overhead. See
+[Schema Directives](/docs/directives/) for implementation details.
+
 ## Request errors and execution errors
 
 A failure during preparation produces a **request error**: the response contains
