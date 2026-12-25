@@ -44,4 +44,26 @@ type Query {
     assert!(!reparsed.directive_definitions.contains_key("batch"));
     assert!(!reparsed.directive_definitions.contains_key("internal"));
     assert!(reparsed.directive_definitions.contains_key("hasRole"));
+
+    // Empty stripped list keeps the full SDL intact.
+    let unchanged = schema.to_sdl_without_directives(&[]);
+    assert!(unchanged.contains("directive @batch"));
+    assert!(unchanged.contains("directive @internal"));
+}
+
+#[test]
+fn serialize_without_directives_strips_schema_and_interface_directives() {
+    let sdl = r#"
+directive @meta on SCHEMA | INTERFACE | OBJECT | SCALAR | UNION
+schema @meta { query: Query }
+scalar Custom @meta
+interface Node @meta { id: ID! }
+type User implements Node @meta { id: ID! }
+union Entity @meta = User
+type Query { user: User, entity: Entity, custom: Custom }
+"#;
+    let schema = Schema::parse_and_validate(sdl, "schema.graphql").unwrap();
+    let filtered = schema.to_sdl_without_directives(&["meta"]);
+    assert!(!filtered.contains("@meta"));
+    Schema::parse_and_validate(&filtered, "filtered.graphql").unwrap();
 }

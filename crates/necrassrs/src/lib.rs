@@ -363,7 +363,7 @@ pub trait Field: FieldMarker {
 /// Identifies one generated custom GraphQL schema directive and its constant argument type.
 pub trait Directive: 'static {
     /// Directive name as written in SDL, without the leading `@`.
-    const NAME: &'static str;
+    const NAME: &str;
     /// Constant arguments constructed from SDL for each directive application.
     type Args: Send + Sync;
 }

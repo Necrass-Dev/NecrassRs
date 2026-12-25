@@ -374,6 +374,22 @@ mod tests {
 
     struct BuildDir(PathBuf);
 
+    #[test]
+    fn builder_bulk_directive_setters_and_configuration_error_work() {
+        let builder = Builder::new("schema")
+            .annotation_directives(["tag", "doc"])
+            .codegen_directives(["batch", "internal"]);
+        assert!(builder.directives.annotation_directives.contains("tag"));
+        assert!(builder.directives.annotation_directives.contains("doc"));
+        assert!(builder.directives.codegen_directives.contains("batch"));
+        assert!(builder.directives.codegen_directives.contains("internal"));
+        assert!(builder.directives.validate().is_ok());
+
+        let err = BuildError::Configuration("invalid directive".into());
+        assert!(err.to_string().contains("invalid directive"));
+        assert!(std::error::Error::source(&err).is_none());
+    }
+
     impl BuildDir {
         fn new() -> Self {
             static NEXT_ID: AtomicUsize = AtomicUsize::new(0);

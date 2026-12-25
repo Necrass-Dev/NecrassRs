@@ -936,6 +936,294 @@ fn composite_output_value(
     }
 }
 
+fn build_field_arguments(
+    schema: &Valid<Schema>,
+    parent_type: &str,
+    field_name: &str,
+    field: &reed_compiler::ast::FieldDefinition,
+) -> Result<Vec<TokenStream>, CodegenError> {
+    let mapped_argument_names = field
+        .arguments
+        .iter()
+        .map(|argument| rust_name(argument.name.as_str()))
+        .collect::<Vec<_>>();
+    let mut arguments = field
+        .arguments
+        .iter()
+        .map(|argument| {
+            let name = argument.name.as_str();
+            let member = format_ident!("r#{}", rust_name(name));
+            let coordinate = format!("{parent_type}.{field_name}({name})");
+            let value = argument_value(
+                schema,
+                argument.ty.as_ref(),
+                name,
+                &coordinate,
+                &quote! { super::types },
+            )
+            .ok_or_else(|| {
+                CodegenError::new(
+                    format!("Unsupported argument type at {coordinate}: {}", argument.ty),
+                    schema,
+                    argument.ty.location(),
+                )
+            })?;
+            Ok(quote! { #member: #value, })
+        })
+        .collect::<Result<Vec<_>, CodegenError>>()?;
+    if composite_output_name(schema, &field.ty).is_some() {
+        let selection_field = selection_field_ident(&mapped_argument_names);
+        arguments.push(quote! { #selection_field: _selection.clone(), });
+    }
+    Ok(arguments)
+}
+
+fn build_field_return_type_and_conversion(
+    schema: &Valid<Schema>,
+    parent_type: &str,
+    field_name: &str,
+    field: &reed_compiler::ast::FieldDefinition,
+    root_types: &[&str],
+    has_directives: bool,
+) -> Result<(TokenStream, TokenStream), CodegenError> {
+    if let Some(return_type) = composite_output_type(schema, &field.ty, root_types) {
+        let conversion = composite_output_value(
+            schema,
+            &field.ty,
+            &quote! { value },
+            root_types,
+            has_directives,
+        )
+        .expect("Object output type and conversion must agree");
+        return Ok((return_type, conversion));
+    }
+    let coordinate = format!("{parent_type}.{field_name}");
+    let return_type = resolver_return_type(
+        schema,
+        parent_type,
+        field_name,
+        &field.ty,
+        &quote! { super::types },
+    )?;
+    let conversion = output_value(
+        schema,
+        &field.ty,
+        &quote! { value },
+        &coordinate,
+        &quote! { super::types },
+    )
+    .ok_or_else(|| {
+        CodegenError::new(
+            format!("Unsupported result type at {coordinate}: {}", field.ty),
+            schema,
+            field.ty.inner_named_type().location(),
+        )
+    })?;
+    Ok((return_type, conversion))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_stored_field_branch(
+    schema: &Valid<Schema>,
+    graphql_type_name: &str,
+    graphql_field_name: &str,
+    field: &reed_compiler::ast::FieldDefinition,
+    field_name: &proc_macro2::Ident,
+    field_type: &TokenStream,
+    variant_enum: &TokenStream,
+    variant: &proc_macro2::Ident,
+    applied_directives: &[&reed_compiler::ast::Directive],
+    bounds: &mut Vec<TokenStream>,
+) -> Result<TokenStream, CodegenError> {
+    let coordinate = format!("{graphql_type_name}.{graphql_field_name}");
+    let stored_type = resolver_return_type(
+        schema,
+        graphql_type_name,
+        graphql_field_name,
+        &field.ty,
+        &quote! { super::types },
+    )?;
+    if applied_directives.is_empty() {
+        let conversion = output_value_ref(
+            schema,
+            &field.ty,
+            &quote! { value },
+            &coordinate,
+            &quote! { super::types },
+        )
+        .ok_or_else(|| {
+            CodegenError::new(
+                format!("Unsupported result type at {coordinate}: {}", field.ty),
+                schema,
+                field.ty.inner_named_type().location(),
+            )
+        })?;
+        return Ok(quote! {
+            (#variant_enum::#variant(object), #graphql_field_name) => {
+                match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
+                    ::necrassrs::StoredValueRef::Value(value) => Ok(#conversion),
+                    ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
+                    ::necrassrs::StoredValueRef::Unselected => Ok(
+                        ::necrassrs::unselected_stored_field_error(
+                            #graphql_type_name,
+                            #graphql_field_name,
+                        ),
+                    ),
+                }
+            }
+        });
+    }
+    let conversion = output_value(
+        schema,
+        &field.ty,
+        &quote! { value },
+        &coordinate,
+        &quote! { super::types },
+    )
+    .ok_or_else(|| {
+        CodegenError::new(
+            format!("Unsupported result type at {coordinate}: {}", field.ty),
+            schema,
+            field.ty.inner_named_type().location(),
+        )
+    })?;
+    let unselected_msg = format!(
+        "Parent resolver did not provide a value for field '{graphql_type_name}.{graphql_field_name}'."
+    );
+    let inner_body = quote! {
+        match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
+            ::necrassrs::StoredValueRef::Value(value) => Ok(value.clone()),
+            ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
+            ::necrassrs::StoredValueRef::Unselected => Err(::necrassrs::ResolverError::new(#unselected_msg)),
+        }
+    };
+    let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
+        schema,
+        applied_directives,
+        field_type,
+        &stored_type,
+        false,
+        inner_body,
+        quote! { &self.directives },
+        &quote! { _context },
+        &quote! { super::types },
+    )?;
+    bounds.extend(dir_bounds);
+    Ok(quote! {
+        (#variant_enum::#variant(object), #graphql_field_name) => {
+            let value = #wrapped;
+            Ok(#conversion)
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_object_resolver_field_branch(
+    schema: &Valid<Schema>,
+    root_types: &[&str],
+    config: &crate::directives::DirectiveConfig,
+    has_directives: bool,
+    input_objs_with_dirs: &std::collections::BTreeSet<String>,
+    graphql_type_name: &str,
+    rust_type: &TokenStream,
+    object_name: &proc_macro2::Ident,
+    variant_enum: &TokenStream,
+    variant: &proc_macro2::Ident,
+    graphql_field_name: &str,
+    field: &reed_compiler::ast::FieldDefinition,
+    field_name: &proc_macro2::Ident,
+    field_type: &TokenStream,
+    applied_directives: &[&reed_compiler::ast::Directive],
+    bounds: &mut Vec<TokenStream>,
+    object_uses_input_helpers: &mut bool,
+) -> Result<TokenStream, CodegenError> {
+    let arguments = build_field_arguments(schema, graphql_type_name, graphql_field_name, field)?;
+    let (return_type, conversion) = build_field_return_type_and_conversion(
+        schema,
+        graphql_type_name,
+        graphql_field_name,
+        field,
+        root_types,
+        has_directives,
+    )?;
+    bounds.push(quote! {
+        #rust_type: ::necrassrs::Resolver<#field_type, C, Output = #return_type>
+    });
+    let resolve_expr = if applied_directives.is_empty() {
+        quote! {
+            <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
+                object,
+                _context,
+                args,
+            )
+            .await?
+        }
+    } else {
+        let inner_body = quote! {
+            <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
+                object,
+                _context,
+                args,
+            )
+            .await
+        };
+        let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
+            schema,
+            applied_directives,
+            field_type,
+            &return_type,
+            false,
+            inner_body,
+            quote! { &self.directives },
+            &quote! { _context },
+            &quote! { super::types },
+        )?;
+        bounds.extend(dir_bounds);
+        wrapped
+    };
+    let bind_object_directives =
+        if has_directives && composite_output_name(schema, &field.ty).is_some() {
+            quote! { let __object_directives = ::std::sync::Arc::clone(&self.directives); }
+        } else {
+            quote! {}
+        };
+    let (input_dir_stmts, input_dir_bounds) = crate::directives::generate_field_input_directives(
+        schema,
+        config,
+        field,
+        &quote! { args },
+        &quote! { &self.directives },
+        &quote! { _context },
+        input_objs_with_dirs,
+    )?;
+    if !input_dir_stmts.is_empty() {
+        *object_uses_input_helpers = true;
+    }
+    bounds.extend(input_dir_bounds);
+    let args_decl = if input_dir_stmts.is_empty() {
+        quote! {
+            let args = super::types::#object_name::#field_name::Args {
+                #(#arguments)*
+            };
+        }
+    } else {
+        quote! {
+            let mut args = super::types::#object_name::#field_name::Args {
+                #(#arguments)*
+            };
+            #input_dir_stmts
+        }
+    };
+    Ok(quote! {
+        (#variant_enum::#variant(object), #graphql_field_name) => {
+            #args_decl
+            let value = #resolve_expr;
+            #bind_object_directives
+            Ok(#conversion)
+        }
+    })
+}
+
 fn generate_object_dispatcher(
     schema: &Valid<Schema>,
     root_types: &[&str],
@@ -971,12 +1259,16 @@ fn generate_object_dispatcher(
             .expect("non-root Object type must exist");
         let object_name = format_ident!("r#{}", rust_name(graphql_type_name));
         let variant = object_variant_ident(graphql_type_name);
+        let variant_enum = if has_directives {
+            quote! { ObjectValueInner }
+        } else {
+            quote! { ObjectValue }
+        };
 
         for (field_name, field) in &object.fields {
             let graphql_field_name = field_name.as_str();
             let field_name = format_ident!("r#{}", rust_name(graphql_field_name));
             let field_type = quote! { super::fields::#object_name::#field_name };
-            let coordinate = format!("{graphql_type_name}.{graphql_field_name}");
             let applied_directives = crate::directives::effective_field_directives(
                 schema,
                 object,
@@ -984,241 +1276,41 @@ fn generate_object_dispatcher(
                 field,
                 config,
             );
-            let variant_enum = if has_directives {
-                quote! { ObjectValueInner }
-            } else {
-                quote! { ObjectValue }
-            };
-            if is_stored_field(schema, graphql_type_name, field, root_types) {
-                let stored_type = resolver_return_type(
+            let branch = if is_stored_field(schema, graphql_type_name, field, root_types) {
+                generate_stored_field_branch(
                     schema,
                     graphql_type_name,
                     graphql_field_name,
-                    &field.ty,
-                    &quote! { super::types },
-                )?;
-                if applied_directives.is_empty() {
-                    let conversion = output_value_ref(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        &coordinate,
-                        &quote! { super::types },
-                    )
-                    .ok_or_else(|| {
-                        CodegenError::new(
-                            format!("Unsupported result type at {coordinate}: {}", field.ty),
-                            schema,
-                            field.ty.inner_named_type().location(),
-                        )
-                    })?;
-                    branches.push(quote! {
-                        (#variant_enum::#variant(object), #graphql_field_name) => {
-                            match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
-                                ::necrassrs::StoredValueRef::Value(value) => Ok(#conversion),
-                                ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
-                                ::necrassrs::StoredValueRef::Unselected => Ok(
-                                    ::necrassrs::unselected_stored_field_error(
-                                        #graphql_type_name,
-                                        #graphql_field_name,
-                                    ),
-                                ),
-                            }
-                        }
-                    });
-                } else {
-                    let conversion = output_value(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        &coordinate,
-                        &quote! { super::types },
-                    )
-                    .ok_or_else(|| {
-                        CodegenError::new(
-                            format!("Unsupported result type at {coordinate}: {}", field.ty),
-                            schema,
-                            field.ty.inner_named_type().location(),
-                        )
-                    })?;
-                    let unselected_msg = format!(
-                        "Parent resolver did not provide a value for field '{graphql_type_name}.{graphql_field_name}'."
-                    );
-                    let inner_body = quote! {
-                        match ::necrassrs::read_stored_field::<#stored_type, _>(&object.#field_name) {
-                            ::necrassrs::StoredValueRef::Value(value) => Ok(value.clone()),
-                            ::necrassrs::StoredValueRef::Error(error) => Err(error.clone()),
-                            ::necrassrs::StoredValueRef::Unselected => Err(::necrassrs::ResolverError::new(#unselected_msg)),
-                        }
-                    };
-                    let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
-                        schema,
-                        &applied_directives,
-                        &field_type,
-                        &stored_type,
-                        false,
-                        inner_body,
-                        quote! { &self.directives },
-                        &quote! { _context },
-                        &quote! { super::types },
-                    )?;
-                    bounds.extend(dir_bounds);
-                    branches.push(quote! {
-                        (#variant_enum::#variant(object), #graphql_field_name) => {
-                            let value = #wrapped;
-                            Ok(#conversion)
-                        }
-                    });
-                }
-                continue;
-            }
-            let mapped_argument_names = field
-                .arguments
-                .iter()
-                .map(|argument| rust_name(argument.name.as_str()))
-                .collect::<Vec<_>>();
-            let mut arguments = field
-                .arguments
-                .iter()
-                .map(|argument| {
-                    let name = argument.name.as_str();
-                    let member = format_ident!("r#{}", rust_name(name));
-                    let coordinate = format!("{graphql_type_name}.{graphql_field_name}({name})");
-                    let value = argument_value(
-                        schema,
-                        argument.ty.as_ref(),
-                        name,
-                        &coordinate,
-                        &quote! { super::types },
-                    )
-                    .ok_or_else(|| {
-                        CodegenError::new(
-                            format!("Unsupported argument type at {coordinate}: {}", argument.ty),
-                            schema,
-                            argument.ty.location(),
-                        )
-                    })?;
-
-                    Ok(quote! { #member: #value, })
-                })
-                .collect::<Result<Vec<_>, CodegenError>>()?;
-            if composite_output_name(schema, &field.ty).is_some() {
-                let selection_field = selection_field_ident(&mapped_argument_names);
-                arguments.push(quote! { #selection_field: _selection.clone(), });
-            }
-            let (return_type, conversion) =
-                if let Some(return_type) = composite_output_type(schema, &field.ty, root_types) {
-                    let conversion = composite_output_value(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        root_types,
-                        has_directives,
-                    )
-                    .expect("Object output type and conversion must agree");
-                    (return_type, conversion)
-                } else {
-                    let return_type = resolver_return_type(
-                        schema,
-                        graphql_type_name,
-                        graphql_field_name,
-                        &field.ty,
-                        &quote! { super::types },
-                    )?;
-                    let conversion = output_value(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        &coordinate,
-                        &quote! { super::types },
-                    )
-                    .ok_or_else(|| {
-                        CodegenError::new(
-                            format!("Unsupported result type at {coordinate}: {}", field.ty),
-                            schema,
-                            field.ty.inner_named_type().location(),
-                        )
-                    })?;
-                    (return_type, conversion)
-                };
-
-            bounds.push(quote! {
-                #rust_type: ::necrassrs::Resolver<#field_type, C, Output = #return_type>
-            });
-            let resolve_expr = if applied_directives.is_empty() {
-                quote! {
-                    <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
-                        object,
-                        _context,
-                        args,
-                    )
-                    .await?
-                }
-            } else {
-                let inner_body = quote! {
-                    <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
-                        object,
-                        _context,
-                        args,
-                    )
-                    .await
-                };
-                let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
-                    schema,
-                    &applied_directives,
-                    &field_type,
-                    &return_type,
-                    false,
-                    inner_body,
-                    quote! { &self.directives },
-                    &quote! { _context },
-                    &quote! { super::types },
-                )?;
-                bounds.extend(dir_bounds);
-                wrapped
-            };
-            let bind_object_directives =
-                if has_directives && composite_output_name(schema, &field.ty).is_some() {
-                    quote! { let __object_directives = ::std::sync::Arc::clone(&self.directives); }
-                } else {
-                    quote! {}
-                };
-            let (input_dir_stmts, input_dir_bounds) =
-                crate::directives::generate_field_input_directives(
-                    schema,
-                    config,
                     field,
-                    &quote! { args },
-                    &quote! { &self.directives },
-                    &quote! { _context },
-                    input_objs_with_dirs,
-                )?;
-            if !input_dir_stmts.is_empty() {
-                object_uses_input_helpers = true;
-            }
-            bounds.extend(input_dir_bounds);
-            let args_decl = if input_dir_stmts.is_empty() {
-                quote! {
-                    let args = super::types::#object_name::#field_name::Args {
-                        #(#arguments)*
-                    };
-                }
+                    &field_name,
+                    &field_type,
+                    &variant_enum,
+                    &variant,
+                    &applied_directives,
+                    &mut bounds,
+                )?
             } else {
-                quote! {
-                    let mut args = super::types::#object_name::#field_name::Args {
-                        #(#arguments)*
-                    };
-                    #input_dir_stmts
-                }
+                generate_object_resolver_field_branch(
+                    schema,
+                    root_types,
+                    config,
+                    has_directives,
+                    input_objs_with_dirs,
+                    graphql_type_name,
+                    rust_type,
+                    &object_name,
+                    &variant_enum,
+                    &variant,
+                    graphql_field_name,
+                    field,
+                    &field_name,
+                    &field_type,
+                    &applied_directives,
+                    &mut bounds,
+                    &mut object_uses_input_helpers,
+                )?
             };
-            branches.push(quote! {
-                (#variant_enum::#variant(object), #graphql_field_name) => {
-                    #args_decl
-                    let value = #resolve_expr;
-                    #bind_object_directives
-                    Ok(#conversion)
-                }
-            });
+            branches.push(branch);
         }
     }
     if object_uses_input_helpers {
@@ -1363,6 +1455,229 @@ fn generate_object_dispatcher(
     Ok((generated, bounds))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn generate_root_field_branch(
+    schema: &Valid<Schema>,
+    root: &reed_compiler::schema::ObjectType,
+    generic: &proc_macro2::Ident,
+    member: &proc_macro2::Ident,
+    object_name: &proc_macro2::Ident,
+    field_name: &str,
+    field: &reed_compiler::ast::FieldDefinition,
+    root_types: &[&str],
+    config: &crate::directives::DirectiveConfig,
+    has_directives: bool,
+    is_subscription: bool,
+    input_objs_with_dirs: &std::collections::BTreeSet<String>,
+    dispatcher_bounds: &mut Vec<TokenStream>,
+) -> Result<TokenStream, CodegenError> {
+    let type_name = root.name.as_str();
+    let method_name = format_ident!("r#{}", rust_name(field_name));
+    let field_type = quote! { super::fields::#object_name::#method_name };
+    let arguments = build_field_arguments(schema, type_name, field_name, field)?;
+    let applied_directives =
+        crate::directives::effective_field_directives(schema, root, field_name, field, config);
+    let (return_type, conversion) = build_field_return_type_and_conversion(
+        schema,
+        type_name,
+        field_name,
+        field,
+        root_types,
+        has_directives,
+    )?;
+    let (input_dir_stmts, input_dir_bounds) = crate::directives::generate_field_input_directives(
+        schema,
+        config,
+        field,
+        &quote! { args },
+        &quote! { &self.directives },
+        &quote! { context },
+        input_objs_with_dirs,
+    )?;
+    dispatcher_bounds.extend(input_dir_bounds);
+    let args_decl = if input_dir_stmts.is_empty() {
+        quote! {
+            let args = super::types::#object_name::#method_name::Args {
+                #(#arguments)*
+            };
+        }
+    } else {
+        quote! {
+            let mut args = super::types::#object_name::#method_name::Args {
+                #(#arguments)*
+            };
+            #input_dir_stmts
+        }
+    };
+    let bind_object_directives =
+        if has_directives && composite_output_name(schema, &field.ty).is_some() {
+            quote! { let __object_directives = ::std::sync::Arc::clone(&self.directives); }
+        } else {
+            quote! {}
+        };
+    let trait_path = if is_subscription {
+        quote! { ::necrassrs::Subscriber }
+    } else {
+        quote! { ::necrassrs::Resolver }
+    };
+    dispatcher_bounds.push(quote! {
+        #generic: #trait_path<#field_type, C, Output = #return_type>
+    });
+    let call_expr = if applied_directives.is_empty() {
+        quote! {
+            <#generic as #trait_path<#field_type, C>>::resolve(
+                &self.#member,
+                context,
+                args,
+            )
+            .await?
+        }
+    } else {
+        let inner_body = quote! {
+            <#generic as #trait_path<#field_type, C>>::resolve(
+                root,
+                context,
+                args,
+            )
+            .await
+        };
+        let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
+            schema,
+            &applied_directives,
+            &field_type,
+            &return_type,
+            is_subscription,
+            inner_body,
+            quote! { &self.directives },
+            &quote! { context },
+            &quote! { super::types },
+        )?;
+        dispatcher_bounds.extend(dir_bounds);
+        quote! {
+            {
+                let root = &self.#member;
+                #wrapped
+            }
+        }
+    };
+    if is_subscription {
+        Ok(quote! {
+            (#type_name, #field_name) => {
+                #args_decl
+                let source = #call_expr;
+                #bind_object_directives
+                Ok(source.map_values(move |value| #conversion))
+            }
+        })
+    } else {
+        Ok(quote! {
+            (#type_name, #field_name) => {
+                #args_decl
+                let value = #call_expr;
+                #bind_object_directives
+                Ok(#conversion)
+            }
+        })
+    }
+}
+
+fn generate_custom_scalar_validators(schema: &Valid<Schema>) -> (TokenStream, TokenStream) {
+    let mut variable_branches = Vec::new();
+    let mut literal_branches = Vec::new();
+    for (name, definition) in &schema.types {
+        let ExtendedType::Scalar(scalar) = definition else {
+            continue;
+        };
+        if scalar.is_built_in() {
+            continue;
+        }
+        let scalar_name = name.as_str();
+        let scalar_type = custom_scalar_type(name);
+        variable_branches.push(quote! {
+            #scalar_name => {
+                <#scalar_type as ::necrassrs::Scalar>::parse_value(value).map(|_| ())
+            }
+        });
+        literal_branches.push(quote! {
+            #scalar_name => {
+                <#scalar_type as ::necrassrs::Scalar>::parse_literal(value).map(|_| ())
+            }
+        });
+    }
+    let variable_validation = if variable_branches.is_empty() {
+        quote! { Ok(()) }
+    } else {
+        quote! {
+            match scalar_name {
+                #(#variable_branches,)*
+                _ => Ok(()),
+            }
+        }
+    };
+    let literal_validation = if literal_branches.is_empty() {
+        quote! { Ok(()) }
+    } else {
+        quote! {
+            match scalar_name {
+                #(#literal_branches,)*
+                _ => Ok(()),
+            }
+        }
+    };
+    (variable_validation, literal_validation)
+}
+
+fn generate_directives_and_dispatcher_structs(
+    has_directives: bool,
+    runtime_directives: &[crate::directives::RuntimeDirective],
+    root_generics: &[&proc_macro2::Ident],
+    root_members: &[&proc_macro2::Ident],
+) -> (TokenStream, TokenStream) {
+    if !has_directives {
+        return (
+            quote! {},
+            quote! {
+                pub struct SchemaDispatcher<#(#root_generics),*> {
+                    #(#root_members: #root_generics,)*
+                }
+
+                impl<#(#root_generics),*> SchemaDispatcher<#(#root_generics),*> {
+                    pub fn new(#(#root_members: #root_generics),*) -> Self {
+                        Self { #(#root_members,)* }
+                    }
+                }
+            },
+        );
+    }
+    let directive_fields = runtime_directives.iter().map(|d| {
+        let field = format_ident!("r#{}", rust_name(&d.sdl_name));
+        let ty = format_ident!("r#{}", d.struct_name);
+        quote! { pub #field: crate::resolvers::directives::#ty, }
+    });
+    let directives_struct = quote! {
+        #[allow(non_snake_case)]
+        pub struct Directives {
+            #(#directive_fields)*
+        }
+    };
+    let dispatcher_struct = quote! {
+        pub struct SchemaDispatcher<#(#root_generics),*> {
+            #(#root_members: #root_generics,)*
+            directives: ::std::sync::Arc<Directives>,
+        }
+
+        impl<#(#root_generics),*> SchemaDispatcher<#(#root_generics),*> {
+            pub fn new(#(#root_members: #root_generics,)* directives: Directives) -> Self {
+                Self {
+                    #(#root_members,)*
+                    directives: ::std::sync::Arc::new(directives),
+                }
+            }
+        }
+    };
+    (directives_struct, dispatcher_struct)
+}
+
 fn generate_dispatch(
     schema: &Valid<Schema>,
     config: &crate::directives::DirectiveConfig,
@@ -1430,217 +1745,29 @@ fn generate_dispatch(
         dispatcher_bounds.push(quote! {
             #generic: super::resolvers::#resolver_name<C>
         });
+        let is_subscription =
+            subscription.is_some_and(|subscription| subscription.name.as_str() == type_name);
 
         for (field_name, field) in &root.fields {
-            let field_name = field_name.as_str();
-            let method_name = format_ident!("r#{}", rust_name(field_name));
-            let field_type = quote! { super::fields::#object_name::#method_name };
-            let mapped_argument_names = field
-                .arguments
-                .iter()
-                .map(|argument| rust_name(argument.name.as_str()))
-                .collect::<Vec<_>>();
-            let mut arguments = field
-                .arguments
-                .iter()
-                .map(|argument| {
-                    let name = argument.name.as_str();
-                    let argument_member = format_ident!("r#{}", rust_name(name));
-                    let coordinate = format!("{type_name}.{field_name}({name})");
-                    let value = argument_value(
-                        schema,
-                        argument.ty.as_ref(),
-                        name,
-                        &coordinate,
-                        &quote! { super::types },
-                    )
-                    .ok_or_else(|| {
-                        CodegenError::new(
-                            format!("Unsupported argument type at {coordinate}: {}", argument.ty),
-                            schema,
-                            argument.ty.location(),
-                        )
-                    })?;
-
-                    Ok(quote! {
-                        #argument_member: #value,
-                    })
-                })
-                .collect::<Result<Vec<_>, CodegenError>>()?;
-            if composite_output_name(schema, &field.ty).is_some() {
-                let selection_field = selection_field_ident(&mapped_argument_names);
-                arguments.push(quote! { #selection_field: _selection.clone(), });
-            }
-
-            let coordinate = format!("{type_name}.{field_name}");
-            let applied_directives = crate::directives::effective_field_directives(
-                schema, root, field_name, field, config,
-            );
-            let (return_type, conversion) =
-                if let Some(return_type) = composite_output_type(schema, &field.ty, &root_types) {
-                    let conversion = composite_output_value(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        &root_types,
-                        has_directives,
-                    )
-                    .expect("Object output type and conversion must agree");
-                    (return_type, conversion)
-                } else {
-                    let return_type = resolver_return_type(
-                        schema,
-                        type_name,
-                        field_name,
-                        &field.ty,
-                        &quote! { super::types },
-                    )?;
-                    let conversion = output_value(
-                        schema,
-                        &field.ty,
-                        &quote! { value },
-                        &coordinate,
-                        &quote! { super::types },
-                    )
-                    .ok_or_else(|| {
-                        CodegenError::new(
-                            format!("Unsupported result type at {coordinate}: {}", field.ty),
-                            schema,
-                            field.ty.inner_named_type().location(),
-                        )
-                    })?;
-                    (return_type, conversion)
-                };
-
-            let (input_dir_stmts, input_dir_bounds) =
-                crate::directives::generate_field_input_directives(
-                    schema,
-                    config,
-                    field,
-                    &quote! { args },
-                    &quote! { &self.directives },
-                    &quote! { context },
-                    &input_objs_with_dirs,
-                )?;
-            dispatcher_bounds.extend(input_dir_bounds);
-            let args_decl = if input_dir_stmts.is_empty() {
-                quote! {
-                    let args = super::types::#object_name::#method_name::Args {
-                        #(#arguments)*
-                    };
-                }
+            let branch = generate_root_field_branch(
+                schema,
+                root,
+                generic,
+                member,
+                &object_name,
+                field_name.as_str(),
+                field,
+                &root_types,
+                config,
+                has_directives,
+                is_subscription,
+                &input_objs_with_dirs,
+                &mut dispatcher_bounds,
+            )?;
+            if is_subscription {
+                source_branches.push(branch);
             } else {
-                quote! {
-                    let mut args = super::types::#object_name::#method_name::Args {
-                        #(#arguments)*
-                    };
-                    #input_dir_stmts
-                }
-            };
-            let bind_object_directives =
-                if has_directives && composite_output_name(schema, &field.ty).is_some() {
-                    quote! { let __object_directives = ::std::sync::Arc::clone(&self.directives); }
-                } else {
-                    quote! {}
-                };
-            if subscription.is_some_and(|subscription| subscription.name.as_str() == type_name) {
-                dispatcher_bounds.push(quote! {
-                    #generic: ::necrassrs::Subscriber<#field_type, C, Output = #return_type>
-                });
-                let source_expr = if applied_directives.is_empty() {
-                    quote! {
-                        <#generic as ::necrassrs::Subscriber<#field_type, C>>::resolve(
-                            &self.#member,
-                            context,
-                            args,
-                        )
-                        .await?
-                    }
-                } else {
-                    let inner_body = quote! {
-                        <#generic as ::necrassrs::Subscriber<#field_type, C>>::resolve(
-                            sub,
-                            context,
-                            args,
-                        )
-                        .await
-                    };
-                    let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
-                        schema,
-                        &applied_directives,
-                        &field_type,
-                        &return_type,
-                        true,
-                        inner_body,
-                        quote! { &self.directives },
-                        &quote! { context },
-                        &quote! { super::types },
-                    )?;
-                    dispatcher_bounds.extend(dir_bounds);
-                    quote! {
-                        {
-                            let sub = &self.#member;
-                            #wrapped
-                        }
-                    }
-                };
-                source_branches.push(quote! {
-                    (#type_name, #field_name) => {
-                        #args_decl
-                        let source = #source_expr;
-                        #bind_object_directives
-                        Ok(source.map_values(move |value| #conversion))
-                    }
-                });
-            } else {
-                dispatcher_bounds.push(quote! {
-                    #generic: ::necrassrs::Resolver<#field_type, C, Output = #return_type>
-                });
-                let resolve_expr = if applied_directives.is_empty() {
-                    quote! {
-                        <#generic as ::necrassrs::Resolver<#field_type, C>>::resolve(
-                            &self.#member,
-                            context,
-                            args,
-                        )
-                        .await?
-                    }
-                } else {
-                    let inner_body = quote! {
-                        <#generic as ::necrassrs::Resolver<#field_type, C>>::resolve(
-                            root,
-                            context,
-                            args,
-                        )
-                        .await
-                    };
-                    let (wrapped, dir_bounds) = crate::directives::wrap_field_with_directives(
-                        schema,
-                        &applied_directives,
-                        &field_type,
-                        &return_type,
-                        false,
-                        inner_body,
-                        quote! { &self.directives },
-                        &quote! { context },
-                        &quote! { super::types },
-                    )?;
-                    dispatcher_bounds.extend(dir_bounds);
-                    quote! {
-                        {
-                            let root = &self.#member;
-                            #wrapped
-                        }
-                    }
-                };
-                branches.push(quote! {
-                    (#type_name, #field_name) => {
-                        #args_decl
-                        let value = #resolve_expr;
-                        #bind_object_directives
-                        Ok(#conversion)
-                    }
-                });
+                branches.push(branch);
             }
         }
     }
@@ -1657,66 +1784,8 @@ fn generate_dispatch(
         .iter()
         .map(|generic| quote! { #generic: ::core::marker::Sync });
     let dispatcher_types = root_generics.clone();
-    let scalar_variable_branches = schema
-        .types
-        .iter()
-        .filter_map(|(name, definition)| {
-            let ExtendedType::Scalar(scalar) = definition else {
-                return None;
-            };
-            if scalar.is_built_in() {
-                return None;
-            }
-
-            let scalar_name = name.as_str();
-            let scalar_type = custom_scalar_type(name);
-            Some(quote! {
-                #scalar_name => {
-                    <#scalar_type as ::necrassrs::Scalar>::parse_value(value).map(|_| ())
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-    let scalar_variable_validation = if scalar_variable_branches.is_empty() {
-        quote! { Ok(()) }
-    } else {
-        quote! {
-            match scalar_name {
-                #(#scalar_variable_branches,)*
-                _ => Ok(()),
-            }
-        }
-    };
-    let scalar_literal_branches = schema
-        .types
-        .iter()
-        .filter_map(|(name, definition)| {
-            let ExtendedType::Scalar(scalar) = definition else {
-                return None;
-            };
-            if scalar.is_built_in() {
-                return None;
-            }
-
-            let scalar_name = name.as_str();
-            let scalar_type = custom_scalar_type(name);
-            Some(quote! {
-                #scalar_name => {
-                    <#scalar_type as ::necrassrs::Scalar>::parse_literal(value).map(|_| ())
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-    let scalar_literal_validation = if scalar_literal_branches.is_empty() {
-        quote! { Ok(()) }
-    } else {
-        quote! {
-            match scalar_name {
-                #(#scalar_literal_branches,)*
-                _ => Ok(()),
-            }
-        }
-    };
+    let (scalar_variable_validation, scalar_literal_validation) =
+        generate_custom_scalar_validators(schema);
     let source_dispatch = subscription.map(|_| {
         quote! {
             fn resolve_event_stream<'stream, 'call>(
@@ -1775,50 +1844,12 @@ fn generate_dispatch(
             }
         }
     });
-    let directives_struct = if has_directives {
-        let directive_fields = runtime_directives.iter().map(|d| {
-            let field = format_ident!("r#{}", rust_name(&d.sdl_name));
-            let ty = format_ident!("r#{}", d.struct_name);
-            quote! { pub #field: crate::resolvers::directives::#ty, }
-        });
-        quote! {
-            #[allow(non_snake_case)]
-            pub struct Directives {
-                #(#directive_fields)*
-            }
-        }
-    } else {
-        quote! {}
-    };
-    let dispatcher_struct_and_new = if has_directives {
-        quote! {
-            pub struct SchemaDispatcher<#(#root_generics),*> {
-                #(#root_members: #root_generics,)*
-                directives: ::std::sync::Arc<Directives>,
-            }
-
-            impl<#(#root_generics),*> SchemaDispatcher<#(#root_generics),*> {
-                pub fn new(#(#root_members: #root_generics,)* directives: Directives) -> Self {
-                    Self {
-                        #(#root_members,)*
-                        directives: ::std::sync::Arc::new(directives),
-                    }
-                }
-            }
-        }
-    } else {
-        quote! {
-            pub struct SchemaDispatcher<#(#root_generics),*> {
-                #(#root_members: #root_generics,)*
-            }
-
-            impl<#(#root_generics),*> SchemaDispatcher<#(#root_generics),*> {
-                pub fn new(#(#root_members: #root_generics),*) -> Self {
-                    Self { #(#root_members,)* }
-                }
-            }
-        }
-    };
+    let (directives_struct, dispatcher_struct_and_new) = generate_directives_and_dispatcher_structs(
+        has_directives,
+        runtime_directives,
+        &root_generics,
+        &root_members,
+    );
     Ok(quote! {
         pub mod dispatch {
             #directives_struct

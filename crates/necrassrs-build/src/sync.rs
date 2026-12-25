@@ -4150,6 +4150,92 @@ fn is_untouched_directive_struct(item_struct: &syn::ItemStruct) -> bool {
     matches!(item_struct.fields, syn::Fields::Unit)
 }
 
+fn collect_stale_directive_edits(
+    parsed: &syn::File,
+    existing_source: &str,
+    directives_path: &Path,
+    expected_sdl: &BTreeSet<&str>,
+    expected_structs: &BTreeSet<&str>,
+) -> Result<(Vec<Edit>, BTreeSet<String>), BuildError> {
+    let mut present_structs = BTreeSet::new();
+    let mut stale_struct_names = BTreeSet::new();
+    let mut edits = Vec::new();
+
+    for item in &parsed.items {
+        let Item::Impl(item_impl) = item else {
+            continue;
+        };
+        let Some(marker) = extract_field_directive_marker_name(item_impl) else {
+            continue;
+        };
+        if expected_sdl.contains(marker.as_str()) {
+            continue;
+        }
+        if !is_untouched_directive_impl_clean(item_impl) {
+            return Err(BuildError::ResolverSource {
+                path: directives_path.to_path_buf(),
+                source: syn::Error::new(
+                    item_impl.span(),
+                    format!(
+                        "Directive '@{marker}' was removed from SDL, but its FieldDirective implementation has been edited. Remove or migrate it manually."
+                    ),
+                ),
+            });
+        }
+        edits.push(Edit {
+            range: directive_item_range(existing_source, item_impl.span()),
+            replacement: String::new(),
+        });
+        stale_struct_names.insert(crate::directives::directive_struct_name(&marker));
+    }
+
+    for item in &parsed.items {
+        let Item::Struct(item_struct) = item else {
+            continue;
+        };
+        let name = item_struct.ident.unraw().to_string();
+        let is_stale =
+            stale_struct_names.contains(&name) && !expected_structs.contains(name.as_str());
+        if is_stale && is_untouched_directive_struct(item_struct) {
+            edits.push(Edit {
+                range: directive_item_range(existing_source, item_struct.span()),
+                replacement: String::new(),
+            });
+        } else if !is_stale {
+            present_structs.insert(name);
+        }
+    }
+
+    Ok((edits, present_structs))
+}
+
+fn append_missing_directive_stubs(
+    updated: &mut String,
+    runtime_directives: &[crate::directives::RuntimeDirective],
+    present_structs: &BTreeSet<String>,
+) {
+    let missing: Vec<_> = runtime_directives
+        .iter()
+        .filter(|d| !present_structs.contains(&d.struct_name))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    if !updated.trim().is_empty() {
+        updated.push('\n');
+    }
+    updated.push_str(
+        &missing
+            .iter()
+            .map(|d| render_directive_stub(d))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+}
+
 fn reconcile_directives_source(
     root: &Path,
     entry_path: &Path,
@@ -4210,51 +4296,13 @@ fn reconcile_directives_source(
         .iter()
         .map(|d| d.struct_name.as_str())
         .collect();
-
-    let mut present_structs = BTreeSet::new();
-    let mut stale_struct_names = BTreeSet::new();
-    let mut edits = Vec::new();
-
-    for item in &parsed.items {
-        if let Item::Impl(item_impl) = item
-            && let Some(marker) = extract_field_directive_marker_name(item_impl)
-            && !expected_sdl.contains(marker.as_str())
-        {
-            if is_untouched_directive_impl_clean(item_impl) {
-                edits.push(Edit {
-                    range: directive_item_range(&existing_source, item_impl.span()),
-                    replacement: String::new(),
-                });
-                stale_struct_names.insert(crate::directives::directive_struct_name(&marker));
-            } else {
-                return Err(BuildError::ResolverSource {
-                    path: directives_path,
-                    source: syn::Error::new(
-                        item_impl.span(),
-                        format!(
-                            "Directive '@{marker}' was removed from SDL, but its FieldDirective implementation has been edited. Remove or migrate it manually."
-                        ),
-                    ),
-                });
-            }
-        }
-    }
-
-    for item in &parsed.items {
-        if let Item::Struct(item_struct) = item {
-            let name = item_struct.ident.unraw().to_string();
-            if stale_struct_names.contains(&name) && !expected_structs.contains(name.as_str()) {
-                if is_untouched_directive_struct(item_struct) {
-                    edits.push(Edit {
-                        range: directive_item_range(&existing_source, item_struct.span()),
-                        replacement: String::new(),
-                    });
-                }
-            } else {
-                present_structs.insert(name);
-            }
-        }
-    }
+    let (edits, present_structs) = collect_stale_directive_edits(
+        &parsed,
+        &existing_source,
+        &directives_path,
+        &expected_sdl,
+        &expected_structs,
+    )?;
 
     let mut updated = if edits.is_empty() {
         existing_source.clone()
@@ -4266,26 +4314,7 @@ fn reconcile_directives_source(
             },
         )?
     };
-
-    let missing: Vec<_> = runtime_directives
-        .iter()
-        .filter(|d| !present_structs.contains(&d.struct_name))
-        .collect();
-    if !missing.is_empty() {
-        if !updated.is_empty() && !updated.ends_with('\n') {
-            updated.push('\n');
-        }
-        if !updated.trim().is_empty() {
-            updated.push('\n');
-        }
-        updated.push_str(
-            &missing
-                .iter()
-                .map(|d| render_directive_stub(d))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    }
+    append_missing_directive_stubs(&mut updated, runtime_directives, &present_structs);
 
     if runtime_directives.is_empty() && updated.trim().is_empty() {
         writes.push(PlannedWrite {

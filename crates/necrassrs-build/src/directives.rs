@@ -87,127 +87,152 @@ pub(crate) fn directive_struct_name(sdl_name: &str) -> String {
     rust_name(&pascal)
 }
 
-pub(crate) fn collect_runtime_directives(
-    schema: &Valid<Schema>,
+fn record_runtime_directives<'a>(
+    directives: impl IntoIterator<Item = &'a reed_compiler::ast::Directive>,
     config: &DirectiveConfig,
-) -> Result<Vec<RuntimeDirective>, CodegenError> {
-    let mut runtime_roles: BTreeMap<String, (bool, bool)> = BTreeMap::new();
-
-    check_unsupported_directives(
-        schema,
-        config,
-        schema
-            .schema_definition
-            .directives
-            .iter()
-            .map(|d| d.as_ref()),
-        "SCHEMA",
-    )?;
-
-    for (type_name, definition) in &schema.types {
-        if type_name.as_str().starts_with("__") {
-            continue;
-        }
-        match definition {
-            ExtendedType::Scalar(scalar) => {
-                check_unsupported_directives(
-                    schema,
-                    config,
-                    scalar.directives.iter().map(|d| d.as_ref()),
-                    "SCALAR",
-                )?;
-            }
-            ExtendedType::Enum(enum_) => {
-                check_unsupported_directives(
-                    schema,
-                    config,
-                    enum_.directives.iter().map(|d| d.as_ref()),
-                    "ENUM",
-                )?;
-                for value in enum_.values.values() {
-                    check_unsupported_directives(
-                        schema,
-                        config,
-                        value.directives.iter().map(|d| d.as_ref()),
-                        "ENUM_VALUE",
-                    )?;
-                }
-            }
-            ExtendedType::Union(union_) => {
-                check_unsupported_directives(
-                    schema,
-                    config,
-                    union_.directives.iter().map(|d| d.as_ref()),
-                    "UNION",
-                )?;
-            }
-            ExtendedType::Interface(interface) => {
-                for directive in &interface.directives {
-                    let name = directive.name.as_str();
-                    if !config.is_ignored(name) {
-                        runtime_roles.entry(name.to_owned()).or_default().0 = true;
-                    }
-                }
-                for field in interface.fields.values() {
-                    check_unsupported_directives(
-                        schema,
-                        config,
-                        field.directives.iter().map(|d| d.as_ref()),
-                        "INTERFACE FIELD_DEFINITION",
-                    )?;
-                    for arg in &field.arguments {
-                        check_unsupported_directives(
-                            schema,
-                            config,
-                            arg.directives.iter().map(|d| d.as_ref()),
-                            "ARGUMENT_DEFINITION",
-                        )?;
-                    }
-                }
-            }
-            ExtendedType::InputObject(input) => {
-                check_unsupported_directives(
-                    schema,
-                    config,
-                    input.directives.iter().map(|d| d.as_ref()),
-                    "INPUT_OBJECT",
-                )?;
-                for field in input.fields.values() {
-                    for directive in &field.directives {
-                        let name = directive.name.as_str();
-                        if !config.is_ignored(name) {
-                            runtime_roles.entry(name.to_owned()).or_default().1 = true;
-                        }
-                    }
-                }
-            }
-            ExtendedType::Object(object) => {
-                for directive in &object.directives {
-                    let name = directive.name.as_str();
-                    if !config.is_ignored(name) {
-                        runtime_roles.entry(name.to_owned()).or_default().0 = true;
-                    }
-                }
-                for field in object.fields.values() {
-                    for arg in &field.arguments {
-                        for directive in &arg.directives {
-                            let name = directive.name.as_str();
-                            if !config.is_ignored(name) {
-                                runtime_roles.entry(name.to_owned()).or_default().1 = true;
-                            }
-                        }
-                    }
-                    for directive in &field.directives {
-                        let name = directive.name.as_str();
-                        if !config.is_ignored(name) {
-                            runtime_roles.entry(name.to_owned()).or_default().0 = true;
-                        }
-                    }
-                }
+    runtime_roles: &mut BTreeMap<String, (bool, bool)>,
+    is_input: bool,
+) {
+    for directive in directives {
+        let name = directive.name.as_str();
+        if !config.is_ignored(name) {
+            let entry = runtime_roles.entry(name.to_owned()).or_default();
+            if is_input {
+                entry.1 = true;
+            } else {
+                entry.0 = true;
             }
         }
     }
+}
 
+fn collect_interface_directives(
+    schema: &Valid<Schema>,
+    config: &DirectiveConfig,
+    interface: &reed_compiler::schema::InterfaceType,
+    runtime_roles: &mut BTreeMap<String, (bool, bool)>,
+) -> Result<(), CodegenError> {
+    record_runtime_directives(
+        interface.directives.iter().map(|d| d.as_ref()),
+        config,
+        runtime_roles,
+        false,
+    );
+    for field in interface.fields.values() {
+        check_unsupported_directives(
+            schema,
+            config,
+            field.directives.iter().map(|d| d.as_ref()),
+            "INTERFACE FIELD_DEFINITION",
+        )?;
+        for arg in &field.arguments {
+            check_unsupported_directives(
+                schema,
+                config,
+                arg.directives.iter().map(|d| d.as_ref()),
+                "ARGUMENT_DEFINITION",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_object_directives(
+    config: &DirectiveConfig,
+    object: &reed_compiler::schema::ObjectType,
+    runtime_roles: &mut BTreeMap<String, (bool, bool)>,
+) {
+    record_runtime_directives(
+        object.directives.iter().map(|d| d.as_ref()),
+        config,
+        runtime_roles,
+        false,
+    );
+    for field in object.fields.values() {
+        for arg in &field.arguments {
+            record_runtime_directives(
+                arg.directives.iter().map(|d| d.as_ref()),
+                config,
+                runtime_roles,
+                true,
+            );
+        }
+        record_runtime_directives(
+            field.directives.iter().map(|d| d.as_ref()),
+            config,
+            runtime_roles,
+            false,
+        );
+    }
+}
+
+fn collect_type_directives(
+    schema: &Valid<Schema>,
+    config: &DirectiveConfig,
+    definition: &ExtendedType,
+    runtime_roles: &mut BTreeMap<String, (bool, bool)>,
+) -> Result<(), CodegenError> {
+    match definition {
+        ExtendedType::Scalar(scalar) => check_unsupported_directives(
+            schema,
+            config,
+            scalar.directives.iter().map(|d| d.as_ref()),
+            "SCALAR",
+        ),
+        ExtendedType::Enum(enum_) => {
+            check_unsupported_directives(
+                schema,
+                config,
+                enum_.directives.iter().map(|d| d.as_ref()),
+                "ENUM",
+            )?;
+            for value in enum_.values.values() {
+                check_unsupported_directives(
+                    schema,
+                    config,
+                    value.directives.iter().map(|d| d.as_ref()),
+                    "ENUM_VALUE",
+                )?;
+            }
+            Ok(())
+        }
+        ExtendedType::Union(union_) => check_unsupported_directives(
+            schema,
+            config,
+            union_.directives.iter().map(|d| d.as_ref()),
+            "UNION",
+        ),
+        ExtendedType::Interface(interface) => {
+            collect_interface_directives(schema, config, interface, runtime_roles)
+        }
+        ExtendedType::InputObject(input) => {
+            check_unsupported_directives(
+                schema,
+                config,
+                input.directives.iter().map(|d| d.as_ref()),
+                "INPUT_OBJECT",
+            )?;
+            for field in input.fields.values() {
+                record_runtime_directives(
+                    field.directives.iter().map(|d| d.as_ref()),
+                    config,
+                    runtime_roles,
+                    true,
+                );
+            }
+            Ok(())
+        }
+        ExtendedType::Object(object) => {
+            collect_object_directives(config, object, runtime_roles);
+            Ok(())
+        }
+    }
+}
+
+fn build_runtime_directive_list(
+    schema: &Valid<Schema>,
+    runtime_roles: BTreeMap<String, (bool, bool)>,
+) -> Result<Vec<RuntimeDirective>, CodegenError> {
     let mut seen_structs: BTreeMap<String, String> = BTreeMap::new();
     let mut result = Vec::with_capacity(runtime_roles.len());
     for (sdl_name, (is_field, is_input)) in runtime_roles {
@@ -233,6 +258,33 @@ pub(crate) fn collect_runtime_directives(
         });
     }
     Ok(result)
+}
+
+pub(crate) fn collect_runtime_directives(
+    schema: &Valid<Schema>,
+    config: &DirectiveConfig,
+) -> Result<Vec<RuntimeDirective>, CodegenError> {
+    let mut runtime_roles: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+
+    check_unsupported_directives(
+        schema,
+        config,
+        schema
+            .schema_definition
+            .directives
+            .iter()
+            .map(|d| d.as_ref()),
+        "SCHEMA",
+    )?;
+
+    for (type_name, definition) in &schema.types {
+        if type_name.as_str().starts_with("__") {
+            continue;
+        }
+        collect_type_directives(schema, config, definition, &mut runtime_roles)?;
+    }
+
+    build_runtime_directive_list(schema, runtime_roles)
 }
 
 fn check_unsupported_directives<'a>(
@@ -1019,6 +1071,169 @@ fn emit_recurse_input_type(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_input_field_directive_stmts(
+    schema: &Valid<Schema>,
+    type_name: &str,
+    graphql_field: &str,
+    applied: &[&reed_compiler::ast::Directive],
+    ty: &Type,
+    val_expr: &TokenStream,
+    types_path: &TokenStream,
+    boxed: &HashSet<(reed_compiler::Name, reed_compiler::Name)>,
+    all_bounds: &mut Vec<TokenStream>,
+) -> Result<TokenStream, CodegenError> {
+    if applied.is_empty() {
+        return Ok(quote! {});
+    }
+    let field_ty = input_type(schema, ty, types_path).ok_or_else(|| {
+        CodegenError::new(
+            format!("Unsupported input field type at {type_name}.{graphql_field}"),
+            schema,
+            ty.inner_named_type().location(),
+        )
+    })?;
+    emit_apply_input_directives(
+        schema,
+        applied,
+        &field_ty,
+        val_expr,
+        &quote! { __directives },
+        &quote! { __context },
+        &quote! { __path },
+        types_path,
+        boxed,
+        all_bounds,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_one_of_input_helper_body(
+    schema: &Valid<Schema>,
+    config: &DirectiveConfig,
+    type_name: &str,
+    type_ident: &proc_macro2::Ident,
+    input: &reed_compiler::schema::InputObjectType,
+    input_objs: &BTreeSet<String>,
+    boxed: &HashSet<(reed_compiler::Name, reed_compiler::Name)>,
+    types_path: &TokenStream,
+    all_bounds: &mut Vec<TokenStream>,
+) -> Result<TokenStream, CodegenError> {
+    let mut arms = Vec::with_capacity(input.fields.len());
+    for (field_name, field_def) in &input.fields {
+        let graphql_field = field_name.as_str();
+        let var_ident = format_ident!("r#{}", rust_name(graphql_field));
+        let applied = field_runtime_directives(&field_def.directives, config);
+        let is_boxed = boxed
+            .iter()
+            .any(|(t, f)| t.as_str() == type_name && f.as_str() == graphql_field);
+        let val_expr = if is_boxed {
+            quote! { &mut **__inner }
+        } else {
+            quote! { __inner }
+        };
+        let non_null_ty = Type::NonNullNamed(field_def.ty.inner_named_type().clone());
+        let dir_stmts = emit_input_field_directive_stmts(
+            schema,
+            type_name,
+            graphql_field,
+            &applied,
+            &non_null_ty,
+            &val_expr,
+            types_path,
+            boxed,
+            all_bounds,
+        )?;
+        let recurse = emit_recurse_input_type(
+            &non_null_ty,
+            false,
+            &val_expr,
+            &quote! { __directives },
+            &quote! { __context },
+            &quote! { __path },
+            input_objs,
+        );
+        arms.push(quote! {
+            super::types::#type_ident::#var_ident(__inner) => {
+                __path.push(::necrassrs::JsonValue::from(#graphql_field));
+                #dir_stmts
+                #recurse
+                __path.pop();
+            }
+        });
+    }
+    Ok(quote! { match __value { #(#arms)* } })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_standard_input_helper_body(
+    schema: &Valid<Schema>,
+    config: &DirectiveConfig,
+    type_name: &str,
+    input: &reed_compiler::schema::InputObjectType,
+    input_objs: &BTreeSet<String>,
+    boxed: &HashSet<(reed_compiler::Name, reed_compiler::Name)>,
+    types_path: &TokenStream,
+    all_bounds: &mut Vec<TokenStream>,
+) -> Result<TokenStream, CodegenError> {
+    let mut field_stmts = Vec::new();
+    for (field_name, field_def) in &input.fields {
+        let graphql_field = field_name.as_str();
+        let field_ident = format_ident!("r#{}", rust_name(graphql_field));
+        let applied = field_runtime_directives(&field_def.directives, config);
+        let needs_recurse = input_objs.contains(field_def.ty.inner_named_type().as_str());
+        if applied.is_empty() && !needs_recurse {
+            continue;
+        }
+        let is_boxed = boxed
+            .iter()
+            .any(|(t, f)| t.as_str() == type_name && f.as_str() == graphql_field);
+        let val_expr = if is_boxed {
+            quote! { &mut *__value.#field_ident }
+        } else {
+            quote! { &mut __value.#field_ident }
+        };
+        let dir_stmts = emit_input_field_directive_stmts(
+            schema,
+            type_name,
+            graphql_field,
+            &applied,
+            field_def.ty.as_ref(),
+            &val_expr,
+            types_path,
+            boxed,
+            all_bounds,
+        )?;
+        let recurse = if is_boxed {
+            emit_recurse_boxed_input_type(
+                field_def.ty.as_ref(),
+                &quote! { &mut __value.#field_ident },
+                &quote! { __directives },
+                &quote! { __context },
+                &quote! { __path },
+                input_objs,
+            )
+        } else {
+            emit_recurse_input_type(
+                field_def.ty.as_ref(),
+                true,
+                &val_expr,
+                &quote! { __directives },
+                &quote! { __context },
+                &quote! { __path },
+                input_objs,
+            )
+        };
+        field_stmts.push(quote! {
+            __path.push(::necrassrs::JsonValue::from(#graphql_field));
+            #dir_stmts
+            #recurse
+            __path.pop();
+        });
+    }
+    Ok(quote! { #(#field_stmts)* })
+}
+
 pub(crate) fn generate_input_directive_helpers(
     schema: &Valid<Schema>,
     config: &DirectiveConfig,
@@ -1041,136 +1256,28 @@ pub(crate) fn generate_input_directive_helpers(
         let is_one_of = input.directives.has("oneOf");
 
         let body = if is_one_of {
-            let mut arms = Vec::with_capacity(input.fields.len());
-            for (field_name, field_def) in &input.fields {
-                let graphql_field = field_name.as_str();
-                let var_ident = format_ident!("r#{}", rust_name(graphql_field));
-                let applied = field_runtime_directives(&field_def.directives, config);
-                let is_boxed = boxed
-                    .iter()
-                    .any(|(t, f)| t.as_str() == type_name && f.as_str() == graphql_field);
-                let val_expr = if is_boxed {
-                    quote! { &mut **__inner }
-                } else {
-                    quote! { __inner }
-                };
-                let non_null_ty = Type::NonNullNamed(field_def.ty.inner_named_type().clone());
-                let dir_stmts =
-                    if applied.is_empty() {
-                        quote! {}
-                    } else {
-                        let field_ty = input_type(schema, &non_null_ty, &types_path).ok_or_else(|| {
-                        CodegenError::new(
-                            format!("Unsupported input field type at {type_name}.{graphql_field}"),
-                            schema,
-                            field_def.ty.location(),
-                        )
-                    })?;
-                        emit_apply_input_directives(
-                            schema,
-                            &applied,
-                            &field_ty,
-                            &val_expr,
-                            &quote! { __directives },
-                            &quote! { __context },
-                            &quote! { __path },
-                            &types_path,
-                            &boxed,
-                            &mut all_bounds,
-                        )?
-                    };
-                let recurse = emit_recurse_input_type(
-                    &non_null_ty,
-                    false,
-                    &val_expr,
-                    &quote! { __directives },
-                    &quote! { __context },
-                    &quote! { __path },
-                    input_objs,
-                );
-                arms.push(quote! {
-                    super::types::#type_ident::#var_ident(__inner) => {
-                        __path.push(::necrassrs::JsonValue::from(#graphql_field));
-                        #dir_stmts
-                        #recurse
-                        __path.pop();
-                    }
-                });
-            }
-            quote! { match __value { #(#arms)* } }
+            generate_one_of_input_helper_body(
+                schema,
+                config,
+                type_name,
+                &type_ident,
+                input,
+                input_objs,
+                &boxed,
+                &types_path,
+                &mut all_bounds,
+            )?
         } else {
-            let mut field_stmts = Vec::new();
-            for (field_name, field_def) in &input.fields {
-                let graphql_field = field_name.as_str();
-                let field_ident = format_ident!("r#{}", rust_name(graphql_field));
-                let applied = field_runtime_directives(&field_def.directives, config);
-                let needs_recurse = input_objs.contains(field_def.ty.inner_named_type().as_str());
-                if applied.is_empty() && !needs_recurse {
-                    continue;
-                }
-                let is_boxed = boxed
-                    .iter()
-                    .any(|(t, f)| t.as_str() == type_name && f.as_str() == graphql_field);
-                let val_expr = if is_boxed {
-                    quote! { &mut *__value.#field_ident }
-                } else {
-                    quote! { &mut __value.#field_ident }
-                };
-                let dir_stmts = if applied.is_empty() {
-                    quote! {}
-                } else {
-                    let field_ty = input_type(schema, field_def.ty.as_ref(), &types_path)
-                        .ok_or_else(|| {
-                            CodegenError::new(
-                                format!(
-                                    "Unsupported input field type at {type_name}.{graphql_field}"
-                                ),
-                                schema,
-                                field_def.ty.location(),
-                            )
-                        })?;
-                    emit_apply_input_directives(
-                        schema,
-                        &applied,
-                        &field_ty,
-                        &val_expr,
-                        &quote! { __directives },
-                        &quote! { __context },
-                        &quote! { __path },
-                        &types_path,
-                        &boxed,
-                        &mut all_bounds,
-                    )?
-                };
-                let recurse = if is_boxed {
-                    // Boxed field wraps the inner InputObject inside GraphQLInput<Box<T>> or Option<Box<T>> or Box<T>.
-                    emit_recurse_boxed_input_type(
-                        field_def.ty.as_ref(),
-                        &quote! { &mut __value.#field_ident },
-                        &quote! { __directives },
-                        &quote! { __context },
-                        &quote! { __path },
-                        input_objs,
-                    )
-                } else {
-                    emit_recurse_input_type(
-                        field_def.ty.as_ref(),
-                        true,
-                        &val_expr,
-                        &quote! { __directives },
-                        &quote! { __context },
-                        &quote! { __path },
-                        input_objs,
-                    )
-                };
-                field_stmts.push(quote! {
-                    __path.push(::necrassrs::JsonValue::from(#graphql_field));
-                    #dir_stmts
-                    #recurse
-                    __path.pop();
-                });
-            }
-            quote! { #(#field_stmts)* }
+            generate_standard_input_helper_body(
+                schema,
+                config,
+                type_name,
+                input,
+                input_objs,
+                &boxed,
+                &types_path,
+                &mut all_bounds,
+            )?
         };
 
         helper_bodies.push((helper_name, type_ident, body));
@@ -1321,4 +1428,279 @@ pub(crate) fn generate_field_input_directives(
         },
         bounds,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reed_compiler::Schema;
+
+    fn parse(sdl: &str) -> Valid<Schema> {
+        Schema::parse_and_validate(sdl, "schema.graphql").expect("valid test SDL")
+    }
+
+    #[test]
+    fn directive_config_validate_rejects_invalid_builtin_and_overlapping_names() {
+        let mut valid = DirectiveConfig::default();
+        valid.annotation_directives.insert("tag".into());
+        valid.codegen_directives.insert("batch".into());
+        assert!(valid.validate().is_ok());
+
+        for bad in ["", "@tag"] {
+            let mut cfg = DirectiveConfig::default();
+            cfg.annotation_directives.insert(bad.into());
+            assert!(cfg.validate().is_err(), "expected error for '{bad}'");
+        }
+
+        for builtin in ["deprecated", "specifiedBy", "oneOf", "skip", "include"] {
+            let mut cfg = DirectiveConfig::default();
+            cfg.codegen_directives.insert(builtin.into());
+            assert!(
+                cfg.validate().is_err(),
+                "expected error for builtin '{builtin}'"
+            );
+        }
+
+        let mut overlap = DirectiveConfig::default();
+        overlap.annotation_directives.insert("dup".into());
+        overlap.codegen_directives.insert("dup".into());
+        assert!(overlap.validate().unwrap_err().contains("both"));
+    }
+
+    #[test]
+    fn directive_struct_name_handles_case_underscores_and_collisions() {
+        assert_eq!(directive_struct_name("hasRole"), "HasRole");
+        assert_eq!(directive_struct_name("rate_limit"), "Rate_limit");
+        assert_eq!(directive_struct_name(""), "");
+
+        let schema = parse(
+            r#"
+            directive @foo on FIELD_DEFINITION
+            directive @Foo on FIELD_DEFINITION
+            type Query {
+                a: String! @foo
+                b: String! @Foo
+            }
+            "#,
+        );
+        let err = collect_runtime_directives(&schema, &DirectiveConfig::default()).unwrap_err();
+        assert!(err.to_string().contains("same Rust struct name"));
+    }
+
+    #[test]
+    fn unsupported_directive_locations_fail_unless_configured_as_ignored() {
+        let cases = [
+            (
+                "SCHEMA",
+                "directive @d on SCHEMA schema @d { query: Query } type Query { a: String! }",
+            ),
+            (
+                "SCALAR",
+                "directive @d on SCALAR scalar Custom @d type Query { a: Custom! }",
+            ),
+            (
+                "ENUM",
+                "directive @d on ENUM enum E @d { A } type Query { a: E! }",
+            ),
+            (
+                "ENUM_VALUE",
+                "directive @d on ENUM_VALUE enum E { A @d } type Query { a: E! }",
+            ),
+            (
+                "UNION",
+                "directive @d on UNION type A { x: Int! } union U @d = A type Query { a: U! }",
+            ),
+            (
+                "INPUT_OBJECT",
+                "directive @d on INPUT_OBJECT input I @d { x: Int! } type Query { a(i: I!): Int! }",
+            ),
+            (
+                "INTERFACE FIELD_DEFINITION",
+                "directive @d on FIELD_DEFINITION interface N { id: ID! @d } type A implements N { id: ID! } type Query { a: A! }",
+            ),
+            (
+                "ARGUMENT_DEFINITION",
+                "directive @d on ARGUMENT_DEFINITION interface N { f(x: Int! @d): Int! } type A implements N { f(x: Int!): Int! } type Query { a: A! }",
+            ),
+        ];
+
+        let mut ignored = DirectiveConfig::default();
+        ignored.annotation_directives.insert("d".into());
+
+        for (expected_loc, sdl) in cases {
+            let schema = parse(sdl);
+            let err = collect_runtime_directives(&schema, &DirectiveConfig::default()).unwrap_err();
+            assert!(
+                err.to_string().contains(expected_loc),
+                "expected '{expected_loc}' in error: {err}"
+            );
+            let ok = collect_runtime_directives(&schema, &ignored).unwrap();
+            assert!(ok.is_empty());
+        }
+    }
+
+    #[test]
+    fn const_directive_args_generates_all_literal_and_input_kinds() {
+        let schema = parse(
+            r#"
+            scalar Json
+            enum Role { USER ADMIN }
+            input Leaf { tag: String!, opt: Int, def: Int = 7 }
+            input OneOfArg @oneOf { text: String, num: Int }
+            input Nested {
+                leaf: Leaf!,
+                optLeaf: Leaf,
+                items: [Int!]!,
+                optItems: [Int],
+                matrix: [[String!]],
+                next: Nested
+            }
+            directive @everything(
+                i: Int!,
+                f: Float!,
+                fFromInt: Float!,
+                s: String!,
+                b: Boolean!,
+                idStr: ID!,
+                idInt: ID!,
+                role: Role!,
+                optRole: Role,
+                omitted: String,
+                explicitNull: String,
+                withDefault: Int = 42,
+                singleToList: [Int!]!,
+                nullList: [Int],
+                customStr: Json!,
+                customInt: Json!,
+                customFloat: Json!,
+                customBool: Json!,
+                customList: Json!,
+                customObj: Json!,
+                customNull: Json,
+                nested: Nested!,
+                choice: OneOfArg!
+            ) on FIELD_DEFINITION
+            type Query {
+                hello: String! @everything(
+                    i: 1,
+                    f: 1.5,
+                    fFromInt: 2,
+                    s: "hi",
+                    b: true,
+                    idStr: "abc",
+                    idInt: 99,
+                    role: ADMIN,
+                    optRole: USER,
+                    explicitNull: null,
+                    singleToList: 5,
+                    nullList: null,
+                    customStr: "x",
+                    customInt: 10,
+                    customFloat: 2.5,
+                    customBool: false,
+                    customList: [1, "two", true],
+                    customObj: { k: "v", n: 3 },
+                    customNull: null,
+                    nested: {
+                        leaf: { tag: "t", opt: null },
+                        optLeaf: { tag: "o" },
+                        items: [1, 2],
+                        optItems: [1, null],
+                        matrix: [["a"], null],
+                        next: null
+                    },
+                    choice: { text: "picked" }
+                )
+            }
+            "#,
+        );
+        let config = DirectiveConfig::default();
+        let runtime = collect_runtime_directives(&schema, &config).unwrap();
+        let module_tokens = generate_directives_module(&schema, &runtime)
+            .unwrap()
+            .to_string();
+        assert!(module_tokens.contains("pub struct r#everything"));
+        assert!(module_tokens.contains("Args"));
+
+        let query = schema.get_object("Query").unwrap();
+        let field = query.fields.get("hello").unwrap();
+        let applied = effective_field_directives(&schema, query, "hello", field, &config);
+        assert_eq!(applied.len(), 1);
+        let (wrapped, bounds) = wrap_field_with_directives(
+            &schema,
+            &applied,
+            &quote! { super::fields::Query::hello },
+            &quote! { String },
+            false,
+            quote! { Ok(String::new()) },
+            quote! { &self.directives },
+            &quote! { context },
+            &quote! { super::types },
+        )
+        .unwrap();
+        let code = wrapped.to_string();
+        assert!(code.contains("GraphQLInput :: Undefined"));
+        assert!(code.contains("GraphQLInput :: Null"));
+        assert!(code.contains("ScalarLiteral :: Object"));
+        assert!(code.contains("ScalarLiteral :: List"));
+        assert!(code.contains("OneOfArg :: r#text"));
+        assert_eq!(bounds.len(), 1);
+    }
+
+    #[test]
+    fn input_directive_helpers_cover_nested_lists_recursive_boxed_and_one_of() {
+        let schema = parse(
+            r#"
+            directive @trim on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+            input Tree {
+                label: String! @trim,
+                child: Tree,
+                children: [Tree!],
+                optChildren: [Tree]
+            }
+            input Choice @oneOf {
+                name: String @trim,
+                tree: Tree
+            }
+            type Query {
+                run(
+                    direct: String @trim,
+                    tree: Tree!,
+                    optTree: Tree,
+                    listTrees: [Tree!]!,
+                    optListTrees: [Tree],
+                    choice: Choice!
+                ): String!
+            }
+            "#,
+        );
+        let config = DirectiveConfig::default();
+        let objs = input_objects_with_directives(&schema, &config);
+        assert!(objs.contains("Tree"));
+        assert!(objs.contains("Choice"));
+
+        let (helpers, helper_bounds) =
+            generate_input_directive_helpers(&schema, &config, &objs).unwrap();
+        let helpers_code = helpers.to_string();
+        assert!(helpers_code.contains("__apply_input_Tree"));
+        assert!(helpers_code.contains("__apply_input_Choice"));
+        assert!(!helper_bounds.is_empty());
+
+        let query = schema.get_object("Query").unwrap();
+        let field = query.fields.get("run").unwrap();
+        let (field_stmts, field_bounds) = generate_field_input_directives(
+            &schema,
+            &config,
+            field,
+            &quote! { args },
+            &quote! { &self.directives },
+            &quote! { context },
+            &objs,
+        )
+        .unwrap();
+        let field_code = field_stmts.to_string();
+        assert!(field_code.contains("__apply_input_Tree"));
+        assert!(field_code.contains("__apply_input_Choice"));
+        assert!(!field_bounds.is_empty());
+    }
 }

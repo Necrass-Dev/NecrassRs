@@ -13,7 +13,7 @@ struct TraceArgs {
     label: String,
 }
 impl Directive for trace {
-    const NAME: &'static str = "trace";
+    const NAME: &str = "trace";
     type Args = TraceArgs;
 }
 
@@ -23,7 +23,7 @@ struct GuardArgs {
     allow: bool,
 }
 impl Directive for guard {
-    const NAME: &'static str = "guard";
+    const NAME: &str = "guard";
     type Args = GuardArgs;
 }
 
@@ -31,14 +31,14 @@ impl Directive for guard {
 struct upper;
 struct UpperArgs;
 impl Directive for upper {
-    const NAME: &'static str = "upper";
+    const NAME: &str = "upper";
     type Args = UpperArgs;
 }
 
 struct SampleField;
 impl FieldMarker for SampleField {
-    const PARENT_TYPE: &'static str = "Query";
-    const NAME: &'static str = "sample";
+    const PARENT_TYPE: &str = "Query";
+    const NAME: &str = "sample";
 }
 
 struct Ctx {
@@ -222,7 +222,7 @@ async fn field_directive_works_with_borrowed_source_stream_and_hrtb() {
 struct trim;
 struct TrimArgs;
 impl Directive for trim {
-    const NAME: &'static str = "trim";
+    const NAME: &str = "trim";
     type Args = TrimArgs;
 }
 
