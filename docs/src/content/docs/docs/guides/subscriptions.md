@@ -9,7 +9,7 @@ supplies the event source and owns the request Context.
 
 NecrassRs supports subscription execution and generated resolver contracts.
 WebSocket and Server-Sent Events (SSE) transports are not included in the current
-HTTP adapters. See [Integration](/docs/integration/#subscription-transports) for
+HTTP adapters. See [HTTP Integration](/docs/http-integration/#subscription-transports) for
 the transport boundary, and [Subscription Console](/docs/subscription-console/)
 for a complete runnable example.
 
@@ -33,7 +33,7 @@ naming, and source ownership rules are the same as for other fields; see
 
 `Subscriber::Output` is one value of the SDL field, not a stream type. Nullable,
 list, scalar, enum, and abstract results use the same
-[type mappings](/docs/types/) as other resolver outputs. Selected Object fields
+[type mappings](/docs/type-mappings/) as other resolver outputs. Selected Object fields
 run against each event's own value.
 
 `SourceStream::from_stream` accepts a `Send` stream of `SourceEvent<Output>`.

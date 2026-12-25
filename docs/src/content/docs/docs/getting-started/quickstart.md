@@ -1,6 +1,6 @@
 ---
-title: Installation
-description: Define a GraphQL API in SDL and build its Rust contracts with NecrassRs.
+title: Quickstart
+description: Install the NecrassRs CLI, create a project, and send your first GraphQL request.
 ---
 
 ## Install the CLI
@@ -94,10 +94,11 @@ The GraphiQL page is bundled with NecrassRs and works without network access. Se
 2. Run `cargo build` to generate contracts and synchronize `src/resolvers.rs`.
 3. Implement new resolver bodies and run the server.
 
-Retained fields keep their existing resolver bodies. New fields receive
-`unimplemented!()` stubs, which you must implement before calling them. Deleting
-or renaming a field removes an untouched generated stub. If you edited its body,
-attributes, or comments, synchronization stops until you remove or migrate it.
+Existing fields keep their resolver bodies. New resolver-backed fields receive
+`unimplemented!()` stubs, which you must implement before calling them. See
+[How It Works](/docs/how-it-works/) for which fields need resolvers, and
+[Organizing Resolver Files](/docs/resolver-files/) for what happens when you
+rename or delete a field.
 
 After initialization, ordinary builds and runs use Cargo; the CLI is not needed
 for schema changes. The starter configures `panic = "abort"` in development and
@@ -108,18 +109,24 @@ build errors, and [Execution Model](/docs/execution-model/) for how requests run
 
 ## Explore the documentation
 
-- [Tutorial](/docs/tutorial/): build a web server and query it with GraphiQL or HTTP.
+- Next: [How It Works](/docs/how-it-works/) for the mental model, then the
+  [Tutorial](/docs/tutorial/) to build a web server step by step.
+- Resolver basics: [Objects & Resolvers](/docs/objects-and-resolvers/),
+  [Arguments & Inputs](/docs/arguments-and-inputs/),
+  [Context & Errors](/docs/context-and-errors/), and
+  [Organizing Resolver Files](/docs/resolver-files/).
+- More guides: [Custom Scalars](/docs/custom-scalars/),
+  [Schema Directives](/docs/directives/), [Batch Loading](/docs/batch-loading/),
+  [Subscriptions](/docs/subscriptions/),
+  [HTTP Integration](/docs/http-integration/), and
+  [OpenTelemetry](/docs/opentelemetry/).
 - Example projects: [Personnel Management System](/docs/personnel-management/)
   for Object, Interface, and Union results, and
   [Subscription Console](/docs/subscription-console/) for subscriptions.
-- Guides: [Custom Scalars](/docs/custom-scalars/),
-  [Organizing Resolver Files](/docs/resolver-files/),
-  [Integration](/docs/integration/), [Subscriptions](/docs/subscriptions/), and
-  [OpenTelemetry](/docs/opentelemetry/).
-- Reference: [CLI](/docs/cli/), [Build Configuration](/docs/build-configuration/),
-  [Type Mappings](/docs/types/), and [GraphQL over HTTP](/docs/graphql-over-http/).
-- Concepts: [Schema-first Workflow](/docs/schema-first-workflow/) and
-  [Execution Model](/docs/execution-model/).
+- Reference: [Type Mappings](/docs/type-mappings/),
+  [Build Configuration](/docs/build-configuration/), [CLI](/docs/cli/), and
+  [GraphQL over HTTP](/docs/graphql-over-http/).
+- Concepts: [Execution Model](/docs/execution-model/) and [Reed](/docs/reed/).
 
 These pages follow the source checkout from which this site is built; they do not
 describe a versioned release. Use [docs.rs](https://docs.rs/necrassrs/) for the

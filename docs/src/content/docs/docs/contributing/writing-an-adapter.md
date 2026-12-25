@@ -5,7 +5,7 @@ description: Connect another HTTP framework to the NecrassRs execution core usin
 
 An adapter can live in your application or in a separate crate. There is no adapter registration API or required adapter trait in the execution core. Implement your framework's native extraction and response conversion interfaces, or perform the conversion in a handler. The `GraphQLRequest` and `GraphQLResponse` names are conventions used by the maintained adapters.
 
-See [Integration](/docs/integration/) for how adapters fit between the framework and the execution core, and the [GraphQL over HTTP reference](/docs/graphql-over-http/) for the contract an adapter implements.
+See [HTTP Integration](/docs/http-integration/) for how adapters fit between the framework and the execution core, and the [GraphQL over HTTP reference](/docs/graphql-over-http/) for the contract an adapter implements.
 
 Use these implementations as references:
 
@@ -54,4 +54,4 @@ establish complete HTTP conformance.
 
 ## Add a maintained adapter
 
-A reusable adapter does not automatically become a CLI option. To add a maintained framework to this repository, add its adapter and tests to the Cargo workspace, supply a consumer example, and update the [supported frameworks table](/docs/integration/#supported-frameworks). If the CLI should generate projects for it, also add its framework choice, starter files, and generated-project checks in `necrassrs-cli`.
+A reusable adapter does not automatically become a CLI option. To add a maintained framework to this repository, add its adapter and tests to the Cargo workspace, supply a consumer example, and update the [supported frameworks table](/docs/http-integration/#supported-frameworks). If the CLI should generate projects for it, also add its framework choice, starter files, and generated-project checks in `necrassrs-cli`.

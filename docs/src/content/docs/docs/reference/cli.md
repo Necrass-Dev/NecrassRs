@@ -5,7 +5,7 @@ description: Commands, arguments, target rules, and generated files of the necra
 
 The `necrass` command creates new NecrassRs projects. It is installed separately
 from the crates that applications depend on; see
-[Install the CLI](/docs/installation/#install-the-cli). After initialization,
+[Install the CLI](/docs/quickstart/#install-the-cli). After initialization,
 builds and schema changes use Cargo and [`necrassrs-build`](/docs/build-configuration/);
 the CLI is not needed again.
 
@@ -52,7 +52,7 @@ A package name must start with an ASCII letter or underscore and contain only
 ASCII letters, digits, hyphens, or underscores. When the directory name is not a
 valid package name, or cannot be read as Unicode, pass `--name` explicitly.
 
-See [Supported frameworks](/docs/integration/#supported-frameworks) for the
+See [Supported frameworks](/docs/http-integration/#supported-frameworks) for the
 adapter each `--framework` value selects.
 
 ## Target directory

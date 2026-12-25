@@ -1,5 +1,6 @@
 ---
-title: "Integration"
+title: HTTP Integration
+description: Connect NecrassRs to Axum, Actix Web, or another HTTP framework through an adapter.
 ---
 
 NecrassRs integrates with backend frameworks through HTTP adapters. An adapter connects a framework's request and response types to the GraphQL execution core, so you can serve GraphQL alongside the rest of your application.
@@ -48,9 +49,9 @@ sequenceDiagram
     end
 ```
 
-At startup, the application validates `generated::SDL` with `necrassrs::Schema::parse_and_validate` and stores the schema and dispatcher in shared state. Each handler borrows that state and supplies its own Context. See [Schema-first Workflow](/docs/schema-first-workflow/) for how build-time generation, application code, and Context ownership fit around this request flow.
+At startup, the application validates `generated::SDL` with `necrassrs::Schema::parse_and_validate` and stores the schema and dispatcher in shared state. Each handler borrows that state and supplies its own Context. See [How It Works](/docs/how-it-works/) for how build-time generation, application code, and Context ownership fit around this request flow.
 
-The execution core does not depend on an HTTP framework or on `necrassrs-http`. An adapter does not need to generate code or implement GraphQL execution. To configure introspection, the handler can call `execute_with_options`; see [GraphiQL](https://necrass.rs/docs/graphiql/).
+The execution core does not depend on an HTTP framework or on `necrassrs-http`. An adapter does not need to generate code or implement GraphQL execution. To configure introspection, the handler can call `execute_with_options`; see [GraphiQL](/docs/graphiql/).
 
 ## Subscription transports
 
@@ -78,7 +79,7 @@ The following adapters are maintained in this repository:
 | Axum              | `necrassrs-axum`  | `axum`                  | [Axum integration](#axum)           |
 | Actix Web         | `necrassrs-actix` | `actix`                 | [Actix Web integration](#actix-web) |
 
-For a new project, use `necrass init <PATH> --framework <FRAMEWORK>` with a value from the table. See [Create a project](https://necrass.rs/docs/installation/#create-a-project) for package naming and interactive setup.
+For a new project, use `necrass init <PATH> --framework <FRAMEWORK>` with a value from the table. See [Create a project](/docs/quickstart/#create-a-project) for package naming and interactive setup.
 
 For an existing application, add its adapter dependency and register a handler as shown below. The [Axum example](https://github.com/Necrass-Dev/NecrassRs/tree/main/examples/axum-server) and [Actix Web example](https://github.com/Necrass-Dev/NecrassRs/tree/main/examples/actix-server) include manifests, build scripts, SDL, and resolver implementations.
 
@@ -174,7 +175,7 @@ fn configure(cfg: &mut web::ServiceConfig) {
 
 Register `configure` on your `App` and attach state with `.app_data(web::Data::new(state))`. Consume the body only once: other handler extractors must not read it again.
 
-Both adapters also provide an optional `graphiql_html` helper. Register it on an application-owned GET route separately from GraphQL execution; see [Introspection and GraphiQL](https://necrass.rs/docs/graphiql/).
+Both adapters also provide an optional `graphiql_html` helper. Register it on an application-owned GET route separately from GraphQL execution; see [Introspection and GraphiQL](/docs/graphiql/).
 
 For public endpoints, set request-size limits at the HTTP boundary. Axum's `DefaultBodyLimit` and Actix's `web::JsonConfig::limit` cover POST JSON bodies; configure the HTTP server or reverse proxy to bound GET URI length as well. Choose limits for the application's expected client requests rather than imposing one GraphQL document limit on every deployment. See [deployment boundaries](/docs/graphql-over-http/#limitations-and-deployment-boundaries) for framework-specific behavior.
 

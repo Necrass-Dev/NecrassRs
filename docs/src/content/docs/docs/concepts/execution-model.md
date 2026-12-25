@@ -6,7 +6,7 @@ description: How NecrassRs prepares a request, schedules resolvers, reports erro
 NecrassRs executes GraphQL requests against SDL-generated resolver contracts.
 The application owns the validated schema, the generated dispatcher, and the
 Context value; the runtime borrows them for each request. HTTP adapters only
-convert requests and responses around this model; see [Integration](/docs/integration/).
+convert requests and responses around this model; see [HTTP Integration](/docs/http-integration/).
 
 This page describes the current source checkout. Use
 [docs.rs](https://docs.rs/necrassrs/) for the API of a published version.

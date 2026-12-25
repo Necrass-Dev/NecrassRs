@@ -58,11 +58,11 @@ Official repository documents must be written in English, including policies, ar
 
 The website keeps its pages under `docs/src/content/docs/docs/`, with directories mirroring the sidebar sections in `docs/astro.config.mjs`. Organize pages by reader purpose:
 
-- Getting Started: what NecrassRs is, installation, and the first tutorial.
+- Getting Started: what NecrassRs is, the quickstart, how it works, and the tutorial.
 - Example Projects: complete applications built step by step.
-- Guides: task-oriented pages grouped by topic, such as schema and resolvers, serving, subscriptions, and observability.
+- Guides: task-oriented pages grouped into resolver basics, schema and execution, and serving and observability.
 - Reference: exact contracts, such as the CLI, build configuration, GraphQL over HTTP, type mappings, and tracing spans. Link to docs.rs for Rust API details.
-- Concepts: design and behavior explanations, such as the schema-first workflow, source ownership, the execution model, and Reed.
+- Concepts: design and behavior explanations, covering the execution model and Reed.
 - Contributing: guidance for contributors, including writing framework adapters.
 
 Give each page one purpose. Split a page that mixes a walkthrough with reference material, and keep each contract in a single page that others link to. Maintain current user and contributor guidance in the relevant documentation pages. Track proposals, remaining work, and historical validation results in issues and pull requests rather than separate archive documents. Update repository references when removing or moving documentation.
