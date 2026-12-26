@@ -1,1 +1,0 @@
- -  Implemented `std::str::FromStr` for `Name` alongside `TryFrom<&str>`.
