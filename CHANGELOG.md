@@ -1,6 +1,40 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+To be released.
+
+### necrassrs
+
+ -  Added `Directive`, `Next`, `FieldDirective`, and `InputDirective` for
+    implementing custom GraphQL schema directive middleware on
+    `FIELD_DEFINITION`, `OBJECT`, `INTERFACE`, `ARGUMENT_DEFINITION`, and
+    `INPUT_FIELD_DEFINITION` locations. [[#100]]
+ -  Documented and regression-tested the execution model's concurrent polling
+    batching guarantee (and its limits for staggered parents and sequential
+    top-level mutations) for request-scoped loaders stored in `Context`, and
+    added the Batch Loading guide. [[#154]]
+
+[#100]: https://github.com/Necrass-Dev/NecrassRs/issues/100
+[#154]: https://github.com/Necrass-Dev/NecrassRs/issues/154
+
+### necrassrs-build
+
+ -  Added `Builder`, `DirectiveConfig`, `BuildError::Configuration`, and
+    `codegen::generate_with_config` to generate custom schema directive
+    middleware, synchronize directive stubs, and configure annotation-only or
+    codegen-only directives (stripping codegen-only directives from
+    `generated::SDL`). [[#100]]
+
+### reed-compiler
+
+ -  Added `Schema::to_sdl_without_directives` to serialize SDL while omitting
+    definitions and applications of named directives. [[#100]]
+ -  Implemented `std::str::FromStr` for `Name` alongside `TryFrom<&str>`.
+
+
 Version 0.5.0
 -------------
 
