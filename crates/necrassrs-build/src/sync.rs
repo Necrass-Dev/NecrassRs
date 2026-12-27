@@ -23,6 +23,15 @@ pub(crate) fn synchronize_with_config(
     path: &Path,
     config: &crate::directives::DirectiveConfig,
 ) -> Result<(), BuildError> {
+    synchronize_with_relay(schema, path, config, &crate::relay::RelayConfig::default())
+}
+
+pub(crate) fn synchronize_with_relay(
+    schema: &Valid<Schema>,
+    path: &Path,
+    config: &crate::directives::DirectiveConfig,
+    relay: &crate::relay::RelayConfig,
+) -> Result<(), BuildError> {
     let source_error = |source| BuildError::ResolverSource {
         path: path.to_owned(),
         source,
@@ -77,6 +86,8 @@ pub(crate) fn synchronize_with_config(
         .iter()
         .map(|root| format_ident!("{}Resolver", codegen::rust_name(root.name.as_str())))
         .collect::<Vec<_>>();
+    let relay_plan = crate::relay::RelayPlan::resolve(schema, relay, &root_types)
+        .map_err(BuildError::Codegen)?;
     let object_names = codegen::non_root_object_names(schema, &root_types);
     let mut object_plans = Vec::new();
     let mut stored_field_coordinates = BTreeMap::new();
@@ -97,6 +108,7 @@ pub(crate) fn synchronize_with_config(
                             .collect(),
                         &field.ty,
                         &root_types,
+                        &relay_plan,
                         subscription_name == Some(root.name.as_str()),
                     )
                 })
@@ -104,6 +116,9 @@ pub(crate) fn synchronize_with_config(
         );
     }
     for object_name in &object_names {
+        if relay_plan.is_builtin_object(object_name) {
+            continue;
+        }
         let object_type = schema
             .get_object(object_name)
             .expect("non-root Object type must exist");
@@ -147,6 +162,7 @@ pub(crate) fn synchronize_with_config(
                         .collect(),
                     &field.ty,
                     &root_types,
+                    &relay_plan,
                     false,
                 )?);
             }
@@ -2577,6 +2593,7 @@ impl FieldResolver {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn field_resolver(
     schema: &Schema,
     object_name: &str,
@@ -2584,9 +2601,10 @@ fn field_resolver(
     arguments: BTreeSet<String>,
     ty: &GraphqlType,
     root_names: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
     subscription: bool,
 ) -> Result<FieldResolver, BuildError> {
-    let output = resolver_output_type(schema, object_name, field_name, ty, root_names)
+    let output = resolver_output_type(schema, object_name, field_name, ty, root_names, relay_plan)
         .map_err(BuildError::Codegen)?;
     let object = rust_ident(object_name);
     Ok(FieldResolver {
@@ -2605,6 +2623,7 @@ fn resolver_output_type(
     field_name: &str,
     ty: &GraphqlType,
     root_names: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
 ) -> Result<proc_macro2::TokenStream, codegen::CodegenError> {
     if codegen::composite_output_name(schema, ty).is_none() {
         return codegen::resolver_return_type(
@@ -2615,7 +2634,7 @@ fn resolver_output_type(
             &quote! { crate::generated::types },
         );
     }
-    match composite_resolver_output_type(schema, ty, root_names) {
+    match composite_resolver_output_type(schema, ty, root_names, relay_plan) {
         Some(output) => Ok(output),
         None => codegen::resolver_return_type(
             schema,
@@ -2631,21 +2650,23 @@ fn composite_resolver_output_type(
     schema: &Schema,
     ty: &GraphqlType,
     root_names: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
 ) -> Option<proc_macro2::TokenStream> {
     match ty {
         GraphqlType::NonNullNamed(name) => {
-            named_composite_resolver_output_type(schema, name, root_names)
+            named_composite_resolver_output_type(schema, name, root_names, relay_plan)
         }
         GraphqlType::Named(name) => {
-            let output = named_composite_resolver_output_type(schema, name, root_names)?;
+            let output =
+                named_composite_resolver_output_type(schema, name, root_names, relay_plan)?;
             Some(quote! { ::core::option::Option<#output> })
         }
         GraphqlType::NonNullList(item) => {
-            let item = composite_resolver_output_type(schema, item, root_names)?;
+            let item = composite_resolver_output_type(schema, item, root_names, relay_plan)?;
             Some(quote! { ::std::vec::Vec<#item> })
         }
         GraphqlType::List(item) => {
-            let item = composite_resolver_output_type(schema, item, root_names)?;
+            let item = composite_resolver_output_type(schema, item, root_names, relay_plan)?;
             Some(quote! { ::core::option::Option<::std::vec::Vec<#item>> })
         }
     }
@@ -2655,9 +2676,37 @@ fn named_composite_resolver_output_type(
     schema: &Schema,
     name: &reed_compiler::Name,
     root_names: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
 ) -> Option<proc_macro2::TokenStream> {
     match schema.types.get(name)? {
         ExtendedType::Object(_) if !root_names.contains(&name.as_str()) => {
+            if relay_plan.is_page_info(name.as_str()) {
+                return Some(quote! { ::necrassrs::relay::PageInfo });
+            }
+            if let Some(edge) = relay_plan.edge(name.as_str()) {
+                let node_ty = resolver_output_type(
+                    schema,
+                    name.as_str(),
+                    "node",
+                    &edge.node_ty,
+                    root_names,
+                    relay_plan,
+                )
+                .ok()?;
+                return Some(quote! { ::necrassrs::relay::Edge<#node_ty> });
+            }
+            if let Some(conn) = relay_plan.connection(name.as_str()) {
+                let node_ty = resolver_output_type(
+                    schema,
+                    name.as_str(),
+                    "node",
+                    &conn.node_ty,
+                    root_names,
+                    relay_plan,
+                )
+                .ok()?;
+                return Some(quote! { ::necrassrs::relay::Connection<#node_ty> });
+            }
             let object = rust_ident(name.as_str());
             Some(quote! { self::#object })
         }
@@ -6454,6 +6503,50 @@ impl<C: Sync> crate::generated::resolvers::QueryResolver<C> for self::Query {}
         assert!(
             !updated.contains("Copy"),
             "legacy Copy derive must be removed: {updated}"
+        );
+    }
+
+    #[test]
+    fn synchronization_skips_opted_in_relay_connection_structs_and_maps_output() {
+        let file = ResolverFile::new();
+        let schema = Schema::parse_and_validate(
+            r#"
+                type PageInfo {
+                    hasPreviousPage: Boolean!
+                    hasNextPage: Boolean!
+                    startCursor: String
+                    endCursor: String
+                }
+                type User { id: ID! name: String! }
+                type UserEdge { cursor: String! node: User! }
+                type UserConnection { edges: [UserEdge!]! pageInfo: PageInfo! }
+                type DbConnection { host: String! }
+                type Query {
+                    users(first: Int, after: String): UserConnection!
+                    db: DbConnection!
+                }
+            "#,
+            "schema.graphql",
+        )
+        .unwrap();
+        let mut relay = crate::relay::RelayConfig::default();
+        relay.connections.insert("UserConnection".to_owned());
+        super::synchronize_with_relay(
+            &schema,
+            &file.path,
+            &crate::directives::DirectiveConfig::default(),
+            &relay,
+        )
+        .unwrap();
+        let updated = file.read();
+        assert!(updated.contains("pub struct User {"), "{updated}");
+        assert!(updated.contains("pub struct DbConnection {"), "{updated}");
+        assert!(!updated.contains("pub struct UserConnection"), "{updated}");
+        assert!(!updated.contains("pub struct UserEdge"), "{updated}");
+        assert!(!updated.contains("pub struct PageInfo"), "{updated}");
+        assert!(
+            updated.contains("type Output = necrassrs::relay::Connection<self::User>;"),
+            "{updated}"
         );
     }
 }

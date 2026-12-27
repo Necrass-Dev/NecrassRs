@@ -51,9 +51,11 @@ use std::path::{Path, PathBuf};
 
 pub mod codegen;
 mod directives;
+mod relay;
 mod sync;
 
 pub use directives::DirectiveConfig;
+pub use relay::RelayConfig;
 
 /// Generates `OUT_DIR/necrassrs.rs` from `.graphql` files recursively discovered
 /// under `schema_dir`, sorted by path. Symbolic-link entries are skipped.
@@ -92,6 +94,7 @@ pub fn build(schema_dir: impl AsRef<Path>) -> Result<(), BuildError> {
 pub struct Builder {
     schema_dir: PathBuf,
     directives: DirectiveConfig,
+    relay: RelayConfig,
 }
 
 impl Builder {
@@ -100,6 +103,7 @@ impl Builder {
         Self {
             schema_dir: schema_dir.as_ref().to_path_buf(),
             directives: DirectiveConfig::default(),
+            relay: RelayConfig::default(),
         }
     }
 
@@ -139,11 +143,30 @@ impl Builder {
         self
     }
 
+    /// Opts a conforming GraphQL `*Connection` Object type into mapping to `necrassrs::relay::Connection<Node>`.
+    pub fn relay_connection(mut self, name: impl Into<String>) -> Self {
+        self.relay.connections.insert(name.into());
+        self
+    }
+
+    /// Opts multiple conforming GraphQL `*Connection` Object types into Relay result mapping.
+    pub fn relay_connections<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.relay
+            .connections
+            .extend(names.into_iter().map(Into::into));
+        self
+    }
+
     /// Runs validation, code generation, and resolver/directive synchronization.
     pub fn build(self) -> Result<(), BuildError> {
         self.directives
             .validate()
             .map_err(BuildError::Configuration)?;
+        self.relay.validate().map_err(BuildError::Configuration)?;
         let out_dir = std::env::var("OUT_DIR").map_err(|source| BuildError::Environment {
             variable: "OUT_DIR",
             source,
@@ -158,6 +181,7 @@ impl Builder {
             Path::new(&out_dir),
             Path::new(&manifest_dir),
             &self.directives,
+            &self.relay,
         )
     }
 }
@@ -169,6 +193,7 @@ fn build_at(schema_dir: &Path, out_dir: &Path, manifest_dir: &Path) -> Result<()
         out_dir,
         manifest_dir,
         &DirectiveConfig::default(),
+        &RelayConfig::default(),
     )
 }
 
@@ -177,8 +202,10 @@ fn build_at_with_config(
     out_dir: &Path,
     manifest_dir: &Path,
     directives: &DirectiveConfig,
+    relay: &RelayConfig,
 ) -> Result<(), BuildError> {
     directives.validate().map_err(BuildError::Configuration)?;
+    relay.validate().map_err(BuildError::Configuration)?;
     let mut paths = schema_paths(schema_dir)?;
 
     // Keep generated output deterministic for the same inputs.
@@ -202,7 +229,7 @@ fn build_at_with_config(
         .validate()
         .map_err(|error| BuildError::Schema(error.errors))?;
     let generated =
-        codegen::generate_with_config(&schema, directives).map_err(BuildError::Codegen)?;
+        codegen::generate_with_relay(&schema, directives, relay).map_err(BuildError::Codegen)?;
     let output = out_dir.join("necrassrs.rs");
     std::fs::write(&output, generated).map_err(|source| BuildError::Io {
         path: output,
@@ -211,7 +238,7 @@ fn build_at_with_config(
 
     let resolver_path = manifest_dir.join("src/resolvers.rs");
 
-    sync::synchronize_with_config(&schema, &resolver_path, directives)
+    sync::synchronize_with_relay(&schema, &resolver_path, directives, relay)
 }
 
 fn schema_paths(directory: &Path) -> Result<Vec<PathBuf>, BuildError> {

@@ -54,6 +54,7 @@ export default defineConfig({
                 "docs/custom-scalars",
                 "docs/directives",
                 "docs/batch-loading",
+                "docs/relay",
                 "docs/subscriptions",
               ],
             },

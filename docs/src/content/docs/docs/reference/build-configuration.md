@@ -37,9 +37,15 @@ fn main() -> Result<(), necrassrs_build::BuildError> {
     necrassrs_build::Builder::new("schema")
         .annotation_directive("tag")
         .codegen_directive("batch")
+        .relay_connection("UserConnection")
         .build()
 }
 ```
+
+`relay_connection` and `relay_connections` opt conforming Relay `*Connection`
+Object types into mapping to `necrassrs::relay::Connection<Node>`. Unlisted
+types ending in `Connection` keep ordinary struct generation. See
+[Relay Connections & Global IDs](/docs/relay/) for shape requirements.
 
 The CLI's `build.rs` also renders `BuildError::Codegen` as a source-annotated
 report and exits with status 1.
