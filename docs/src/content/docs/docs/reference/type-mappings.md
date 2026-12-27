@@ -86,13 +86,13 @@ non-root GraphQL Object in SDL. Interface and Union results use concrete
 generated enums whose variants hold those structs. Nullability and lists use
 the same `Option<T>` and `Vec<T>` wrappers as scalar results.
 
-| SDL result            | Resolver output example          |
-| --------------------- | -------------------------------- |
-| `Operator!`           | `Operator`                       |
-| `Operator`            | `Option<Operator>`               |
-| `[Operator!]!`        | `Vec<Operator>`                  |
-| Interface `Person!`   | `generated::types::Person`       |
-| Union `SearchResult!` | `generated::types::SearchResult` |
+| SDL result               | Resolver output example              |
+| ------------------------ | ------------------------------------ |
+| `Operator!`              | `Operator`                           |
+| `Operator`               | `Option<Operator>`                   |
+| `[Operator!]!`           | `Vec<Operator>`                      |
+| Interface `Person!`      | `generated::types::Person`           |
+| Union `SearchResult!`    | `generated::types::SearchResult`     |
 | Opt-in `UserConnection!` | `necrassrs::relay::Connection<User>` |
 
 Conforming `*Connection` types explicitly opted in through
