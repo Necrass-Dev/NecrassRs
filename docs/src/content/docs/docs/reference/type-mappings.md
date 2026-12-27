@@ -86,13 +86,21 @@ non-root GraphQL Object in SDL. Interface and Union results use concrete
 generated enums whose variants hold those structs. Nullability and lists use
 the same `Option<T>` and `Vec<T>` wrappers as scalar results.
 
-| SDL result            | Resolver output example          |
-| --------------------- | -------------------------------- |
-| `Operator!`           | `Operator`                       |
-| `Operator`            | `Option<Operator>`               |
-| `[Operator!]!`        | `Vec<Operator>`                  |
-| Interface `Person!`   | `generated::types::Person`       |
-| Union `SearchResult!` | `generated::types::SearchResult` |
+| SDL result               | Resolver output example              |
+| ------------------------ | ------------------------------------ |
+| `Operator!`              | `Operator`                           |
+| `Operator`               | `Option<Operator>`                   |
+| `[Operator!]!`           | `Vec<Operator>`                      |
+| Interface `Person!`      | `generated::types::Person`           |
+| Union `SearchResult!`    | `generated::types::SearchResult`     |
+| Opt-in `UserConnection!` | `necrassrs::relay::Connection<User>` |
+
+Conforming `*Connection` types explicitly opted in through
+`necrassrs_build::Builder::relay_connection` (or `relay_connections`) map to
+`necrassrs::relay::Connection<Node>`, their edge types to `necrassrs::relay::Edge<Node>`,
+and `PageInfo` to `necrassrs::relay::PageInfo` without generating application-owned
+structs or pass-through field resolvers. See
+[Relay Connections & Global IDs](/docs/relay/).
 
 Argument-free scalar and enum fields on non-root Objects (including nullable and
 list wrappers) are **stored fields** read directly from the parent struct by the

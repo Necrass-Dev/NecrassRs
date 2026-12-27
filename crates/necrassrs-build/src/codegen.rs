@@ -47,12 +47,23 @@ pub fn generate_with_config(
     schema: &Valid<Schema>,
     config: &crate::directives::DirectiveConfig,
 ) -> Result<String, CodegenError> {
+    generate_with_relay(schema, config, &crate::relay::RelayConfig::default())
+}
+
+/// Generates Rust contracts and dispatchers using directive and Relay configurations.
+pub fn generate_with_relay(
+    schema: &Valid<Schema>,
+    config: &crate::directives::DirectiveConfig,
+    relay: &crate::relay::RelayConfig,
+) -> Result<String, CodegenError> {
+    let root_types = root_type_names(schema);
+    let relay_plan = crate::relay::RelayPlan::resolve(schema, relay, &root_types)?;
     let runtime_directives = crate::directives::collect_runtime_directives(schema, config)?;
-    let types = generate_types(schema)?;
-    let fields = generate_fields(schema);
+    let types = generate_types(schema, &relay_plan)?;
+    let fields = generate_fields(schema, &relay_plan);
     let directives = crate::directives::generate_directives_module(schema, &runtime_directives)?;
     let resolvers = generate_resolvers(schema)?;
-    let dispatch = generate_dispatch(schema, config, &runtime_directives)?;
+    let dispatch = generate_dispatch(schema, config, &runtime_directives, &relay_plan)?;
     let sdl = if config.codegen_directives.is_empty() {
         schema.to_string()
     } else {
@@ -199,7 +210,10 @@ pub(crate) fn boxed_input_fields(
     boxed
 }
 
-fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, CodegenError> {
+fn generate_types(
+    schema: &Valid<Schema>,
+    relay_plan: &crate::relay::RelayPlan,
+) -> Result<impl quote::ToTokens, CodegenError> {
     let boxed_fields = boxed_input_fields(schema);
     let root_types = root_type_names(schema);
     let mut named_types = Vec::new();
@@ -241,7 +255,13 @@ fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Codege
                     type_name.location(),
                 ));
             }
-            named_types.push(generate_abstract_output_enum(type_name.as_str(), &members));
+            named_types.push(generate_abstract_output_enum(
+                schema,
+                type_name.as_str(),
+                &members,
+                &root_types,
+                relay_plan,
+            )?);
             continue;
         }
 
@@ -550,7 +570,10 @@ fn generate_types(schema: &Valid<Schema>) -> Result<impl quote::ToTokens, Codege
     })
 }
 
-fn generate_fields(schema: &Valid<Schema>) -> impl quote::ToTokens {
+fn generate_fields(
+    schema: &Valid<Schema>,
+    relay_plan: &crate::relay::RelayPlan,
+) -> impl quote::ToTokens {
     let root_types = root_type_names(schema);
     let object_modules = schema
         .types
@@ -573,7 +596,9 @@ fn generate_fields(schema: &Valid<Schema>) -> impl quote::ToTokens {
                     let graphql_field_name = field_name.as_str();
                     let field_ident = format_ident!("r#{}", rust_name(graphql_field_name));
                     let field_impl =
-                        if is_stored_field(schema, graphql_type_name, field, &root_types) {
+                        if is_stored_field(schema, graphql_type_name, field, &root_types)
+                            || relay_plan.is_builtin_object(graphql_type_name)
+                        {
                             quote! {}
                         } else {
                             quote! {
@@ -756,25 +781,82 @@ pub(crate) fn abstract_member_names<'a>(
     }
 }
 
-fn generate_abstract_output_enum(type_name: &str, members: &[&str]) -> TokenStream {
+fn relay_node_output_type(
+    schema: &Schema,
+    ty: &Type,
+    root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+    types_path: &TokenStream,
+) -> Result<TokenStream, CodegenError> {
+    if let Some(composite) = composite_output_type(schema, ty, root_types, relay_plan, types_path) {
+        return Ok(composite);
+    }
+    output_type(schema, ty, types_path).ok_or_else(|| {
+        CodegenError::new(
+            format!("Unsupported Relay node type: {ty}"),
+            schema,
+            ty.inner_named_type().location(),
+        )
+    })
+}
+
+fn object_rust_type(
+    schema: &Schema,
+    name: &str,
+    root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+    types_path: &TokenStream,
+) -> Result<TokenStream, CodegenError> {
+    if relay_plan.is_page_info(name) {
+        return Ok(quote! { ::necrassrs::relay::PageInfo });
+    }
+    if let Some(edge) = relay_plan.edge(name) {
+        let node_ty =
+            relay_node_output_type(schema, &edge.node_ty, root_types, relay_plan, types_path)?;
+        return Ok(quote! { ::necrassrs::relay::Edge<#node_ty> });
+    }
+    if let Some(conn) = relay_plan.connection(name) {
+        let node_ty =
+            relay_node_output_type(schema, &conn.node_ty, root_types, relay_plan, types_path)?;
+        return Ok(quote! { ::necrassrs::relay::Connection<#node_ty> });
+    }
+    Ok(object_struct_type(name))
+}
+
+fn relay_edge_struct_ident(edge_name: &str) -> proc_macro2::Ident {
+    format_ident!("RelayEdgeValue_{}", rust_name(edge_name))
+}
+
+fn relay_connection_struct_ident(conn_name: &str) -> proc_macro2::Ident {
+    format_ident!("RelayConnectionValue_{}", rust_name(conn_name))
+}
+
+fn generate_abstract_output_enum(
+    schema: &Schema,
+    type_name: &str,
+    members: &[&str],
+    root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+) -> Result<TokenStream, CodegenError> {
     let name = format_ident!("r#{}", rust_name(type_name));
     let variants: Vec<_> = members
         .iter()
         .map(|member| {
-            let member_type = object_struct_type(member);
+            let member_type =
+                object_rust_type(schema, member, root_types, relay_plan, &quote! { self })?;
             let variant = object_variant_ident(member);
-            quote! { #variant(#member_type) }
+            Ok(quote! { #variant(#member_type) })
         })
-        .collect();
+        .collect::<Result<Vec<_>, CodegenError>>()?;
 
     if variants.is_empty() {
-        quote! { pub enum #name {} }
+        Ok(quote! { pub enum #name {} })
     } else {
-        quote! {
+        Ok(quote! {
             pub enum #name {
                 #(#variants,)*
             }
-        }
+        })
     }
 }
 
@@ -782,37 +864,204 @@ fn named_composite_output_type(
     schema: &Schema,
     name: &NamedType,
     root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+    types_path: &TokenStream,
 ) -> Option<TokenStream> {
     match schema.types.get(name)? {
         ExtendedType::Object(_) if !root_types.contains(&name.as_str()) => {
-            Some(object_struct_type(name.as_str()))
+            object_rust_type(schema, name.as_str(), root_types, relay_plan, types_path).ok()
         }
         ExtendedType::Interface(_) | ExtendedType::Union(_) => {
             let output_name = format_ident!("r#{}", rust_name(name.as_str()));
             let valid = abstract_member_names(schema, name)?
                 .into_iter()
                 .all(|member| !root_types.contains(&member));
-            valid.then(|| quote! { super::types::#output_name })
+            valid.then(|| quote! { #types_path::#output_name })
         }
         _ => None,
     }
 }
 
-fn composite_output_type(schema: &Schema, ty: &Type, root_types: &[&str]) -> Option<TokenStream> {
+fn composite_output_type(
+    schema: &Schema,
+    ty: &Type,
+    root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+    types_path: &TokenStream,
+) -> Option<TokenStream> {
     match ty {
-        Type::NonNullNamed(name) => named_composite_output_type(schema, name, root_types),
+        Type::NonNullNamed(name) => {
+            named_composite_output_type(schema, name, root_types, relay_plan, types_path)
+        }
         Type::Named(name) => {
-            let output = named_composite_output_type(schema, name, root_types)?;
+            let output =
+                named_composite_output_type(schema, name, root_types, relay_plan, types_path)?;
             Some(quote! { ::core::option::Option<#output> })
         }
         Type::NonNullList(item) => {
-            let item = composite_output_type(schema, item, root_types)?;
+            let item = composite_output_type(schema, item, root_types, relay_plan, types_path)?;
             Some(quote! { ::std::vec::Vec<#item> })
         }
         Type::List(item) => {
-            let item = composite_output_type(schema, item, root_types)?;
+            let item = composite_output_type(schema, item, root_types, relay_plan, types_path)?;
             Some(quote! { ::core::option::Option<::std::vec::Vec<#item>> })
         }
+    }
+}
+
+fn wrap_object_variant_value(
+    schema: &Schema,
+    name: &str,
+    value: &TokenStream,
+    root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+    variant_enum: &TokenStream,
+) -> TokenStream {
+    let use_arc = !relay_plan.is_empty();
+    if relay_plan.is_page_info(name) {
+        return value.clone();
+    }
+    if let Some(edge) = relay_plan.edge(name) {
+        let edge_struct = relay_edge_struct_ident(name);
+        let wrapped_node = wrap_relay_node_value(
+            schema,
+            &edge.node_ty,
+            &quote! { __edge.node },
+            root_types,
+            relay_plan,
+            variant_enum,
+        );
+        return quote! {
+            {
+                let __edge = #value;
+                ::std::sync::Arc::new(#edge_struct {
+                    cursor: __edge.cursor,
+                    node: #wrapped_node,
+                })
+            }
+        };
+    }
+    if let Some(conn) = relay_plan.connection(name) {
+        let conn_struct = relay_connection_struct_ident(name);
+        let edge_struct = relay_edge_struct_ident(&conn.edge_type);
+        let wrapped_node = wrap_relay_node_value(
+            schema,
+            &conn.node_ty,
+            &quote! { __edge.node },
+            root_types,
+            relay_plan,
+            variant_enum,
+        );
+        return quote! {
+            {
+                let __conn = #value;
+                #conn_struct {
+                    edges: __conn
+                        .edges
+                        .into_iter()
+                        .map(|__edge| {
+                            ::std::sync::Arc::new(#edge_struct {
+                                cursor: __edge.cursor,
+                                node: #wrapped_node,
+                            })
+                        })
+                        .collect(),
+                    page_info: __conn.page_info,
+                }
+            }
+        };
+    }
+    if use_arc {
+        quote! { ::std::sync::Arc::new(#value) }
+    } else {
+        value.clone()
+    }
+}
+
+fn wrap_relay_node_named_composite(
+    schema: &Schema,
+    name: &NamedType,
+    value: &TokenStream,
+    root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+    variant_enum: &TokenStream,
+) -> TokenStream {
+    match schema.types.get(name) {
+        Some(ExtendedType::Object(_)) => {
+            let variant = object_variant_ident(name.as_str());
+            let payload = wrap_object_variant_value(
+                schema,
+                name.as_str(),
+                value,
+                root_types,
+                relay_plan,
+                variant_enum,
+            );
+            quote! { #variant_enum::#variant(#payload) }
+        }
+        Some(ExtendedType::Interface(_) | ExtendedType::Union(_)) => {
+            let abstract_name = format_ident!("r#{}", rust_name(name.as_str()));
+            let arms = abstract_member_names(schema, name)
+                .expect("validated abstract node type must have members")
+                .into_iter()
+                .map(|member| {
+                    let variant = object_variant_ident(member);
+                    let payload = wrap_object_variant_value(
+                        schema,
+                        member,
+                        &quote! { __member },
+                        root_types,
+                        relay_plan,
+                        variant_enum,
+                    );
+                    quote! {
+                        super::types::#abstract_name::#variant(__member) =>
+                            #variant_enum::#variant(#payload)
+                    }
+                });
+            quote! {
+                match #value {
+                    #(#arms,)*
+                }
+            }
+        }
+        _ => unreachable!("only composite node types use composite wrapper"),
+    }
+}
+
+fn wrap_relay_node_value(
+    schema: &Schema,
+    node_ty: &Type,
+    value: &TokenStream,
+    root_types: &[&str],
+    relay_plan: &crate::relay::RelayPlan,
+    variant_enum: &TokenStream,
+) -> TokenStream {
+    if composite_output_name(schema, node_ty).is_some() {
+        match node_ty {
+            Type::NonNullNamed(name) => wrap_relay_node_named_composite(
+                schema,
+                name,
+                value,
+                root_types,
+                relay_plan,
+                variant_enum,
+            ),
+            Type::Named(name) => {
+                let wrapped = wrap_relay_node_named_composite(
+                    schema,
+                    name,
+                    &quote! { __node },
+                    root_types,
+                    relay_plan,
+                    variant_enum,
+                );
+                quote! { (#value).map(|__node| #wrapped) }
+            }
+            _ => unreachable!("Relay node cannot be a list"),
+        }
+    } else {
+        quote! { ::std::sync::Arc::new(#value) }
     }
 }
 
@@ -822,21 +1071,35 @@ fn named_composite_output_value(
     value: &TokenStream,
     root_types: &[&str],
     has_directives: bool,
+    relay_plan: &crate::relay::RelayPlan,
 ) -> Option<TokenStream> {
+    let variant_enum = if has_directives {
+        quote! { ObjectValueInner }
+    } else {
+        quote! { ObjectValue }
+    };
     match schema.types.get(name)? {
         ExtendedType::Object(_) if !root_types.contains(&name.as_str()) => {
             let variant = object_variant_ident(name.as_str());
+            let payload = wrap_object_variant_value(
+                schema,
+                name.as_str(),
+                value,
+                root_types,
+                relay_plan,
+                &variant_enum,
+            );
             if has_directives {
                 Some(quote! {
                     ::necrassrs::ResolvedValue::Object(Box::new(ObjectValue {
-                        inner: ObjectValueInner::#variant(#value),
+                        inner: ObjectValueInner::#variant(#payload),
                         directives: ::std::sync::Arc::clone(&__object_directives),
                     }))
                 })
             } else {
                 Some(quote! {
                     ::necrassrs::ResolvedValue::Object(Box::new(
-                        ObjectValue::#variant(#value)
+                        ObjectValue::#variant(#payload)
                     ))
                 })
             }
@@ -850,11 +1113,19 @@ fn named_composite_output_value(
                         return None;
                     }
                     let variant = object_variant_ident(member);
+                    let payload = wrap_object_variant_value(
+                        schema,
+                        member,
+                        &quote! { value },
+                        root_types,
+                        relay_plan,
+                        &variant_enum,
+                    );
                     if has_directives {
                         Some(quote! {
                             super::types::#abstract_name::#variant(value) =>
                                 ::necrassrs::ResolvedValue::Object(Box::new(ObjectValue {
-                                    inner: ObjectValueInner::#variant(value),
+                                    inner: ObjectValueInner::#variant(#payload),
                                     directives: ::std::sync::Arc::clone(&__object_directives),
                                 }))
                         })
@@ -862,7 +1133,7 @@ fn named_composite_output_value(
                         Some(quote! {
                             super::types::#abstract_name::#variant(value) =>
                                 ::necrassrs::ResolvedValue::Object(Box::new(
-                                    ObjectValue::#variant(value)
+                                    ObjectValue::#variant(#payload)
                                 ))
                         })
                     }
@@ -884,11 +1155,17 @@ fn composite_output_value(
     value: &TokenStream,
     root_types: &[&str],
     has_directives: bool,
+    relay_plan: &crate::relay::RelayPlan,
 ) -> Option<TokenStream> {
     match ty {
-        Type::NonNullNamed(name) => {
-            named_composite_output_value(schema, name, value, root_types, has_directives)
-        }
+        Type::NonNullNamed(name) => named_composite_output_value(
+            schema,
+            name,
+            value,
+            root_types,
+            has_directives,
+            relay_plan,
+        ),
         Type::Named(name) => {
             let output = named_composite_output_value(
                 schema,
@@ -896,6 +1173,7 @@ fn composite_output_value(
                 &quote! { value },
                 root_types,
                 has_directives,
+                relay_plan,
             )?;
             Some(quote! {
                 match #value {
@@ -905,8 +1183,14 @@ fn composite_output_value(
             })
         }
         Type::NonNullList(item) => {
-            let item =
-                composite_output_value(schema, item, &quote! { item }, root_types, has_directives)?;
+            let item = composite_output_value(
+                schema,
+                item,
+                &quote! { item },
+                root_types,
+                has_directives,
+                relay_plan,
+            )?;
             Some(quote! {
                 {
                     let mut items = ::std::vec::Vec::new();
@@ -918,8 +1202,14 @@ fn composite_output_value(
             })
         }
         Type::List(item) => {
-            let item =
-                composite_output_value(schema, item, &quote! { item }, root_types, has_directives)?;
+            let item = composite_output_value(
+                schema,
+                item,
+                &quote! { item },
+                root_types,
+                has_directives,
+                relay_plan,
+            )?;
             Some(quote! {
                 match #value {
                     None => ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
@@ -985,14 +1275,22 @@ fn build_field_return_type_and_conversion(
     field: &reed_compiler::ast::FieldDefinition,
     root_types: &[&str],
     has_directives: bool,
+    relay_plan: &crate::relay::RelayPlan,
 ) -> Result<(TokenStream, TokenStream), CodegenError> {
-    if let Some(return_type) = composite_output_type(schema, &field.ty, root_types) {
+    if let Some(return_type) = composite_output_type(
+        schema,
+        &field.ty,
+        root_types,
+        relay_plan,
+        &quote! { super::types },
+    ) {
         let conversion = composite_output_value(
             schema,
             &field.ty,
             &quote! { value },
             root_types,
             has_directives,
+            relay_plan,
         )
         .expect("Object output type and conversion must agree");
         return Ok((return_type, conversion));
@@ -1123,6 +1421,7 @@ fn generate_object_resolver_field_branch(
     root_types: &[&str],
     config: &crate::directives::DirectiveConfig,
     has_directives: bool,
+    relay_plan: &crate::relay::RelayPlan,
     input_objs_with_dirs: &std::collections::BTreeSet<String>,
     graphql_type_name: &str,
     rust_type: &TokenStream,
@@ -1145,14 +1444,20 @@ fn generate_object_resolver_field_branch(
         field,
         root_types,
         has_directives,
+        relay_plan,
     )?;
     bounds.push(quote! {
         #rust_type: ::necrassrs::Resolver<#field_type, C, Output = #return_type>
     });
+    let receiver = if relay_plan.is_empty() {
+        quote! { object }
+    } else {
+        quote! { object.as_ref() }
+    };
     let resolve_expr = if applied_directives.is_empty() {
         quote! {
             <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
-                object,
+                #receiver,
                 _context,
                 args,
             )
@@ -1161,7 +1466,7 @@ fn generate_object_resolver_field_branch(
     } else {
         let inner_body = quote! {
             <#rust_type as ::necrassrs::Resolver<#field_type, C>>::resolve(
-                object,
+                #receiver,
                 _context,
                 args,
             )
@@ -1224,19 +1529,184 @@ fn generate_object_resolver_field_branch(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn generate_relay_builtin_field_branch(
+    schema: &Valid<Schema>,
+    graphql_type_name: &str,
+    graphql_field_name: &str,
+    field: &reed_compiler::ast::FieldDefinition,
+    variant_enum: &TokenStream,
+    variant: &proc_macro2::Ident,
+    has_directives: bool,
+    relay_plan: &crate::relay::RelayPlan,
+) -> Result<TokenStream, CodegenError> {
+    if relay_plan.is_page_info(graphql_type_name) {
+        let expr = match graphql_field_name {
+            "hasPreviousPage" => quote! {
+                ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Bool(object.has_previous_page))
+            },
+            "hasNextPage" => quote! {
+                ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Bool(object.has_next_page))
+            },
+            "startCursor" => quote! {
+                match &object.start_cursor {
+                    ::core::option::Option::Some(cursor) =>
+                        ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from(cursor.as_str())),
+                    ::core::option::Option::None =>
+                        ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
+                }
+            },
+            "endCursor" => quote! {
+                match &object.end_cursor {
+                    ::core::option::Option::Some(cursor) =>
+                        ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from(cursor.as_str())),
+                    ::core::option::Option::None =>
+                        ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
+                }
+            },
+            _ => unreachable!("validated PageInfo has only the four standard fields"),
+        };
+        return Ok(quote! {
+            (#variant_enum::#variant(object), #graphql_field_name) => Ok(#expr)
+        });
+    }
+
+    if let Some(edge) = relay_plan.edge(graphql_type_name) {
+        return match graphql_field_name {
+            "cursor" => Ok(quote! {
+                (#variant_enum::#variant(object), "cursor") => Ok(
+                    ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::from(object.cursor.as_str()))
+                )
+            }),
+            "node" => {
+                if composite_output_name(schema, &edge.node_ty).is_some() {
+                    let wrap_inner = |inner: TokenStream| {
+                        if has_directives {
+                            quote! {
+                                ::necrassrs::ResolvedValue::Object(Box::new(ObjectValue {
+                                    inner: #inner,
+                                    directives: ::std::sync::Arc::clone(&self.directives),
+                                }))
+                            }
+                        } else {
+                            quote! {
+                                ::necrassrs::ResolvedValue::Object(Box::new(#inner))
+                            }
+                        }
+                    };
+                    let body = match &edge.node_ty {
+                        Type::NonNullNamed(_) => wrap_inner(quote! { object.node.clone() }),
+                        Type::Named(_) => {
+                            let some_branch = wrap_inner(quote! { node.clone() });
+                            quote! {
+                                match &object.node {
+                                    ::core::option::Option::None =>
+                                        ::necrassrs::ResolvedValue::Json(::necrassrs::JsonValue::Null),
+                                    ::core::option::Option::Some(node) => #some_branch,
+                                }
+                            }
+                        }
+                        _ => unreachable!("validated Relay edge node cannot be a list"),
+                    };
+                    Ok(quote! {
+                        (#variant_enum::#variant(object), "node") => Ok(#body)
+                    })
+                } else {
+                    let coordinate = format!("{graphql_type_name}.{graphql_field_name}");
+                    let conversion = output_value_ref(
+                        schema,
+                        &edge.node_ty,
+                        &quote! { object.node.as_ref() },
+                        &coordinate,
+                        &quote! { super::types },
+                    )
+                    .ok_or_else(|| {
+                        CodegenError::new(
+                            format!("Unsupported result type at {coordinate}: {}", field.ty),
+                            schema,
+                            field.ty.inner_named_type().location(),
+                        )
+                    })?;
+                    Ok(quote! {
+                        (#variant_enum::#variant(object), "node") => Ok(#conversion)
+                    })
+                }
+            }
+            _ => unreachable!("validated Relay edge has only node and cursor"),
+        };
+    }
+
+    if let Some(conn) = relay_plan.connection(graphql_type_name) {
+        let edge_variant = object_variant_ident(&conn.edge_type);
+        let page_info_variant = object_variant_ident("PageInfo");
+        let wrap_edge = if has_directives {
+            quote! {
+                ::necrassrs::ResolvedValue::Object(Box::new(ObjectValue {
+                    inner: ObjectValueInner::#edge_variant(::std::sync::Arc::clone(edge)),
+                    directives: ::std::sync::Arc::clone(&self.directives),
+                }))
+            }
+        } else {
+            quote! {
+                ::necrassrs::ResolvedValue::Object(Box::new(
+                    ObjectValue::#edge_variant(::std::sync::Arc::clone(edge))
+                ))
+            }
+        };
+        let wrap_page_info = if has_directives {
+            quote! {
+                ::necrassrs::ResolvedValue::Object(Box::new(ObjectValue {
+                    inner: ObjectValueInner::#page_info_variant(object.page_info.clone()),
+                    directives: ::std::sync::Arc::clone(&self.directives),
+                }))
+            }
+        } else {
+            quote! {
+                ::necrassrs::ResolvedValue::Object(Box::new(
+                    ObjectValue::#page_info_variant(object.page_info.clone())
+                ))
+            }
+        };
+        return match graphql_field_name {
+            "edges" => Ok(quote! {
+                (#variant_enum::#variant(object), "edges") => Ok(
+                    ::necrassrs::ResolvedValue::List(
+                        object.edges.iter().map(|edge| #wrap_edge).collect()
+                    )
+                )
+            }),
+            "pageInfo" => Ok(quote! {
+                (#variant_enum::#variant(object), "pageInfo") => Ok(#wrap_page_info)
+            }),
+            _ => unreachable!("validated Relay connection has only edges and pageInfo"),
+        };
+    }
+
+    unreachable!("only builtin Relay objects call generate_relay_builtin_field_branch")
+}
+
 fn generate_object_dispatcher(
     schema: &Valid<Schema>,
     root_types: &[&str],
     config: &crate::directives::DirectiveConfig,
     has_directives: bool,
+    relay_plan: &crate::relay::RelayPlan,
     input_objs_with_dirs: &std::collections::BTreeSet<String>,
     input_helper_bounds: &[TokenStream],
 ) -> Result<(TokenStream, Vec<TokenStream>), CodegenError> {
     let object_names = non_root_object_names(schema, root_types);
     let object_types = object_names
         .iter()
-        .map(|name| object_struct_type(name))
-        .collect::<Vec<_>>();
+        .map(|name| {
+            object_rust_type(
+                schema,
+                name,
+                root_types,
+                relay_plan,
+                &quote! { super::types },
+            )
+        })
+        .collect::<Result<Vec<_>, CodegenError>>()?;
 
     if object_names.is_empty() {
         return Ok((quote! {}, Vec::new()));
@@ -1252,6 +1722,12 @@ fn generate_object_dispatcher(
         .collect::<Vec<_>>();
     let mut object_uses_input_helpers = false;
     let mut branches = Vec::new();
+    let use_arc = !relay_plan.is_empty();
+    let variant_enum = if has_directives {
+        quote! { ObjectValueInner }
+    } else {
+        quote! { ObjectValue }
+    };
 
     for (graphql_type_name, rust_type) in object_names.iter().zip(&object_types) {
         let object = schema
@@ -1259,11 +1735,6 @@ fn generate_object_dispatcher(
             .expect("non-root Object type must exist");
         let object_name = format_ident!("r#{}", rust_name(graphql_type_name));
         let variant = object_variant_ident(graphql_type_name);
-        let variant_enum = if has_directives {
-            quote! { ObjectValueInner }
-        } else {
-            quote! { ObjectValue }
-        };
 
         for (field_name, field) in &object.fields {
             let graphql_field_name = field_name.as_str();
@@ -1276,7 +1747,27 @@ fn generate_object_dispatcher(
                 field,
                 config,
             );
-            let branch = if is_stored_field(schema, graphql_type_name, field, root_types) {
+            let branch = if relay_plan.is_builtin_object(graphql_type_name) {
+                if !applied_directives.is_empty() {
+                    return Err(CodegenError::new(
+                        format!(
+                            "Runtime directives are not supported on Relay-mapped field `{graphql_type_name}.{graphql_field_name}`"
+                        ),
+                        schema,
+                        field.location(),
+                    ));
+                }
+                generate_relay_builtin_field_branch(
+                    schema,
+                    graphql_type_name,
+                    graphql_field_name,
+                    field,
+                    &variant_enum,
+                    &variant,
+                    has_directives,
+                    relay_plan,
+                )?
+            } else if is_stored_field(schema, graphql_type_name, field, root_types) {
                 generate_stored_field_branch(
                     schema,
                     graphql_type_name,
@@ -1295,6 +1786,7 @@ fn generate_object_dispatcher(
                     root_types,
                     config,
                     has_directives,
+                    relay_plan,
                     input_objs_with_dirs,
                     graphql_type_name,
                     rust_type,
@@ -1317,9 +1809,62 @@ fn generate_object_dispatcher(
         bounds.extend(input_helper_bounds.iter().cloned());
     }
 
+    let mut relay_helper_structs = Vec::new();
+    for (edge_name, edge_spec) in &relay_plan.edges {
+        let edge_struct = relay_edge_struct_ident(edge_name);
+        let node_field_ty = if composite_output_name(schema, &edge_spec.node_ty).is_some() {
+            match &edge_spec.node_ty {
+                Type::NonNullNamed(_) => quote! { #variant_enum },
+                Type::Named(_) => quote! { ::core::option::Option<#variant_enum> },
+                _ => unreachable!("validated Relay edge node cannot be a list"),
+            }
+        } else {
+            let node_ty = relay_node_output_type(
+                schema,
+                &edge_spec.node_ty,
+                root_types,
+                relay_plan,
+                &quote! { super::types },
+            )?;
+            quote! { ::std::sync::Arc<#node_ty> }
+        };
+        relay_helper_structs.push(quote! {
+            #[allow(dead_code, non_camel_case_types)]
+            #[derive(Clone)]
+            struct #edge_struct {
+                cursor: ::std::string::String,
+                node: #node_field_ty,
+            }
+        });
+    }
+    for (conn_name, conn_spec) in &relay_plan.connections {
+        let conn_struct = relay_connection_struct_ident(conn_name);
+        let edge_struct = relay_edge_struct_ident(&conn_spec.edge_type);
+        relay_helper_structs.push(quote! {
+            #[allow(dead_code, non_camel_case_types)]
+            #[derive(Clone)]
+            struct #conn_struct {
+                edges: ::std::vec::Vec<::std::sync::Arc<#edge_struct>>,
+                page_info: ::necrassrs::relay::PageInfo,
+            }
+        });
+    }
+
     let variants = object_names.iter().zip(&object_types).map(|(name, ty)| {
         let variant = object_variant_ident(name);
-        quote! { #variant(#ty) }
+        if relay_plan.is_page_info(name) {
+            quote! { #variant(::necrassrs::relay::PageInfo) }
+        } else if relay_plan.edge(name).is_some() {
+            let edge_struct = relay_edge_struct_ident(name);
+            quote! { #variant(::std::sync::Arc<#edge_struct>) }
+        } else if relay_plan.connection(name).is_some() {
+            let conn_struct = relay_connection_struct_ident(name);
+            quote! { #variant(#conn_struct) }
+        } else if use_arc {
+            quote! { #variant(::std::sync::Arc<#ty>) }
+        } else {
+            quote! { #variant(#ty) }
+        }
     });
     let type_names = object_names.iter().map(|name| {
         let variant = object_variant_ident(name);
@@ -1329,9 +1874,16 @@ fn generate_object_dispatcher(
             quote! { Self::#variant(_) => #name }
         }
     });
+    let clone_derive = if use_arc {
+        quote! { #[derive(Clone)] }
+    } else {
+        quote! {}
+    };
     let object_value_decl = if has_directives {
         quote! {
+            #(#relay_helper_structs)*
             #[allow(dead_code, non_camel_case_types)]
+            #clone_derive
             enum ObjectValueInner {
                 #(#variants,)*
             }
@@ -1342,7 +1894,9 @@ fn generate_object_dispatcher(
         }
     } else {
         quote! {
+            #(#relay_helper_structs)*
             #[allow(dead_code, non_camel_case_types)]
+            #clone_derive
             enum ObjectValue {
                 #(#variants,)*
             }
@@ -1467,6 +2021,7 @@ fn generate_root_field_branch(
     root_types: &[&str],
     config: &crate::directives::DirectiveConfig,
     has_directives: bool,
+    relay_plan: &crate::relay::RelayPlan,
     is_subscription: bool,
     input_objs_with_dirs: &std::collections::BTreeSet<String>,
     dispatcher_bounds: &mut Vec<TokenStream>,
@@ -1484,6 +2039,7 @@ fn generate_root_field_branch(
         field,
         root_types,
         has_directives,
+        relay_plan,
     )?;
     let (input_dir_stmts, input_dir_bounds) = crate::directives::generate_field_input_directives(
         schema,
@@ -1682,6 +2238,7 @@ fn generate_dispatch(
     schema: &Valid<Schema>,
     config: &crate::directives::DirectiveConfig,
     runtime_directives: &[crate::directives::RuntimeDirective],
+    relay_plan: &crate::relay::RelayPlan,
 ) -> Result<impl quote::ToTokens, CodegenError> {
     let has_directives = !runtime_directives.is_empty();
     let input_objs_with_dirs = crate::directives::input_objects_with_directives(schema, config);
@@ -1729,6 +2286,7 @@ fn generate_dispatch(
         &root_types,
         config,
         has_directives,
+        relay_plan,
         &input_objs_with_dirs,
         &input_helper_bounds,
     )?;
@@ -1760,6 +2318,7 @@ fn generate_dispatch(
                 &root_types,
                 config,
                 has_directives,
+                relay_plan,
                 is_subscription,
                 &input_objs_with_dirs,
                 &mut dispatcher_bounds,
@@ -6056,7 +6615,7 @@ mod test {
             "schema.graphql",
         )
         .expect("the OneOf test schema must be valid");
-        let generated = super::generate_types(&schema)
+        let generated = super::generate_types(&schema, &crate::relay::RelayPlan::default())
             .expect("OneOf type generation must succeed")
             .to_token_stream();
         let file = syn::parse2::<syn::File>(generated.clone())
@@ -6147,7 +6706,7 @@ mod test {
             "schema.graphql",
         )
         .expect("the OneOf test schema must be valid");
-        let generated = super::generate_types(&schema)
+        let generated = super::generate_types(&schema, &crate::relay::RelayPlan::default())
             .expect("OneOf type generation must succeed")
             .to_token_stream()
             .to_string();
@@ -6212,7 +6771,7 @@ mod test {
             "schema.graphql",
         )
         .expect("the recursive input schema must be valid");
-        let generated = super::generate_types(&schema)
+        let generated = super::generate_types(&schema, &crate::relay::RelayPlan::default())
             .expect("recursive input type generation must succeed")
             .to_token_stream()
             .to_string();
@@ -6704,6 +7263,7 @@ mod test {
                 &schema,
                 &crate::directives::DirectiveConfig::default(),
                 &[],
+                &crate::relay::RelayPlan::default(),
             )
             .unwrap_or_else(|error| panic!("{argument_type}: {error}"))
             .to_token_stream()
@@ -6725,11 +7285,15 @@ mod test {
             "schema.graphql",
         )
         .expect("the test schema must be valid");
-        let generated =
-            super::generate_dispatch(&schema, &crate::directives::DirectiveConfig::default(), &[])
-                .expect("nullable arguments must be supported")
-                .to_token_stream()
-                .to_string();
+        let generated = super::generate_dispatch(
+            &schema,
+            &crate::directives::DirectiveConfig::default(),
+            &[],
+            &crate::relay::RelayPlan::default(),
+        )
+        .expect("nullable arguments must be supported")
+        .to_token_stream()
+        .to_string();
 
         for expected in [
             "GraphQLInput :: Undefined",
@@ -6764,6 +7328,7 @@ mod test {
                 &schema,
                 &crate::directives::DirectiveConfig::default(),
                 &[],
+                &crate::relay::RelayPlan::default(),
             )
             .unwrap_or_else(|error| panic!("{argument_type}: {error}"))
             .to_token_stream()
@@ -7447,6 +8012,186 @@ mod test {
             let schema = Schema::parse_and_validate(sdl, "schema.graphql").unwrap();
             assert!(
                 super::generate(&schema).is_err(),
+                "expected CodegenError for {sdl}"
+            );
+        }
+    }
+
+    #[test]
+    fn generated_relay_connection_opt_in_compiles_and_executes_without_node_clone() {
+        let schema = Schema::parse_and_validate(
+            r#"
+                type PageInfo {
+                    hasPreviousPage: Boolean!
+                    hasNextPage: Boolean!
+                    startCursor: String
+                    endCursor: String
+                }
+                type User {
+                    id: ID!
+                    name: String!
+                }
+                type UserEdge {
+                    cursor: String!
+                    node: User!
+                }
+                type UserConnection {
+                    edges: [UserEdge!]!
+                    pageInfo: PageInfo!
+                }
+                type DbConnection {
+                    host: String!
+                }
+                type Query {
+                    users(first: Int, after: String, last: Int, before: String): UserConnection!
+                    db: DbConnection!
+                }
+            "#,
+            "schema.graphql",
+        )
+        .unwrap();
+        let mut relay = crate::relay::RelayConfig::default();
+        relay.connections.insert("UserConnection".to_owned());
+        let generated = super::generate_with_relay(
+            &schema,
+            &crate::directives::DirectiveConfig::default(),
+            &relay,
+        )
+        .unwrap();
+        let consumer = r##"
+            mod resolvers {
+                // Deliberately does NOT implement Clone.
+                pub struct User {
+                    pub id: necrassrs::Id,
+                    pub name: String,
+                }
+                pub struct DbConnection {
+                    pub host: String,
+                }
+            }
+            use generated::fields;
+            use necrassrs::relay::{Connection, Edge, PaginationArgs};
+            use necrassrs::{Field, Id, Resolver, ResolverError};
+            struct Query;
+            impl generated::resolvers::QueryResolver<()> for Query {}
+            impl Resolver<fields::Query::users, ()> for Query {
+                type Output = Connection<resolvers::User>;
+                async fn resolve(
+                    &self,
+                    _: &(),
+                    args: <fields::Query::users as Field>::Args,
+                ) -> Result<Self::Output, ResolverError> {
+                    let direction = PaginationArgs::new()
+                        .first(args.first)
+                        .after(args.after)
+                        .last(args.last)
+                        .before(args.before)
+                        .validate()?
+                        .into_direction()?;
+                    let limit = direction.effective_limit(10, 50);
+                    let all = vec![
+                        Edge::new("c1", resolvers::User { id: Id::from("1"), name: String::from("Alice") }),
+                        Edge::new("c2", resolvers::User { id: Id::from("2"), name: String::from("Bob") }),
+                        Edge::new("c3", resolvers::User { id: Id::from("3"), name: String::from("Carol") }),
+                    ];
+                    Ok(Connection::from_keyset(&direction, all, limit))
+                }
+            }
+            impl Resolver<fields::Query::db, ()> for Query {
+                type Output = resolvers::DbConnection;
+                async fn resolve(
+                    &self,
+                    _: &(),
+                    _: <fields::Query::db as Field>::Args,
+                ) -> Result<Self::Output, ResolverError> {
+                    Ok(resolvers::DbConnection { host: String::from("localhost") })
+                }
+            }
+            fn main() {
+                let schema = necrassrs::Schema::parse_and_validate(generated::SDL, "schema.graphql").unwrap();
+                let dispatcher = generated::dispatch::SchemaDispatcher::new(Query);
+                let response = serde_json::to_value(futures::executor::block_on(necrassrs::execute(
+                    &schema,
+                    &necrassrs::Request::new(r#"{
+                        users(first: 2) {
+                            edges {
+                                cursor
+                                a: node { id name }
+                                b: node { name }
+                            }
+                            pageInfo { hasPreviousPage hasNextPage startCursor endCursor }
+                        }
+                        db { host }
+                    }"#),
+                    &dispatcher,
+                    &(),
+                ))).unwrap();
+                assert_eq!(response, serde_json::json!({
+                    "data": {
+                        "users": {
+                            "edges": [
+                                { "cursor": "c1", "a": { "id": "1", "name": "Alice" }, "b": { "name": "Alice" } },
+                                { "cursor": "c2", "a": { "id": "2", "name": "Bob" }, "b": { "name": "Bob" } }
+                            ],
+                            "pageInfo": {
+                                "hasPreviousPage": false,
+                                "hasNextPage": true,
+                                "startCursor": "c1",
+                                "endCursor": "c2"
+                            }
+                        },
+                        "db": { "host": "localhost" }
+                    }
+                }));
+            }
+        "##;
+        assert_consumer(&format!("mod generated {{ {generated} }}"), consumer, true);
+    }
+
+    #[test]
+    fn relay_connection_opt_in_rejects_extra_fields_and_invalid_shapes() {
+        let cases = [
+            // Extra field on Connection
+            r#"
+                type PageInfo { hasPreviousPage: Boolean! hasNextPage: Boolean! startCursor: String endCursor: String }
+                type User { id: ID! }
+                type UserEdge { cursor: String! node: User! }
+                type UserConnection { edges: [UserEdge!]! pageInfo: PageInfo! totalCount: Int! }
+                type Query { users: UserConnection! }
+            "#,
+            // Extra field on Edge
+            r#"
+                type PageInfo { hasPreviousPage: Boolean! hasNextPage: Boolean! startCursor: String endCursor: String }
+                type User { id: ID! }
+                type UserEdge { cursor: String! node: User! addedAt: String! }
+                type UserConnection { edges: [UserEdge!]! pageInfo: PageInfo! }
+                type Query { users: UserConnection! }
+            "#,
+            // Non-null startCursor on PageInfo
+            r#"
+                type PageInfo { hasPreviousPage: Boolean! hasNextPage: Boolean! startCursor: String! endCursor: String }
+                type User { id: ID! }
+                type UserEdge { cursor: String! node: User! }
+                type UserConnection { edges: [UserEdge!]! pageInfo: PageInfo! }
+                type Query { users: UserConnection! }
+            "#,
+            // Missing opted-in type
+            r#"
+                type Query { ping: String! }
+            "#,
+        ];
+
+        let mut relay = crate::relay::RelayConfig::default();
+        relay.connections.insert("UserConnection".to_owned());
+        for sdl in cases {
+            let schema = Schema::parse_and_validate(sdl, "schema.graphql").unwrap();
+            assert!(
+                super::generate_with_relay(
+                    &schema,
+                    &crate::directives::DirectiveConfig::default(),
+                    &relay,
+                )
+                .is_err(),
                 "expected CodegenError for {sdl}"
             );
         }

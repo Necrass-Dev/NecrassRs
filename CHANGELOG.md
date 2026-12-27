@@ -1,6 +1,29 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+To be released.
+
+### necrassrs
+
+ -  Added `necrassrs::relay` with Relay Cursor Connections and Global Object
+    Identification helpers (`PaginationArgs`, `ValidatedPagination`,
+    `Direction`, `Cursor`, `PageInfo`, `Edge`, `Connection`, `GlobalId`, and
+    `GlobalIdCodec`), plus the Relay Connections & Global IDs guide. [[#155]]
+
+[#155]: https://github.com/Necrass-Dev/NecrassRs/issues/155
+
+### necrassrs-build
+
+ -  Added `RelayConfig`, `Builder::relay_connection`,
+    `Builder::relay_connections`, and `codegen::generate_with_relay` to
+    opt conforming Relay `*Connection` types into mapping to
+    `necrassrs::relay::Connection<Node>` with build-time shape validation.
+    [[#155]]
+
+
 Version 0.5.2
 -------------
 
