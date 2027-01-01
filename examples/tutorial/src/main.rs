@@ -282,4 +282,71 @@ mod tests {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body, json!({ "data": { "__typename": "Query" } }));
     }
+
+    async fn run_in_process(
+        request: &necrassrs::Request,
+        context: &Context,
+    ) -> necrassrs::Response {
+        let schema = Schema::parse_and_validate(generated::SDL, "embedded.graphql").unwrap();
+        let dispatcher =
+            generated::dispatch::SchemaDispatcher::new(resolvers::Query, resolvers::Mutation);
+        necrassrs::execute_with_options(
+            &schema,
+            request,
+            &dispatcher,
+            context,
+            options::execution_options(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn in_process_query_with_variables_resolves_without_http() {
+        let context = Context {
+            board: Arc::new(Mutex::new(Board::seeded())),
+        };
+        let mut variables = necrassrs::JsonMap::new();
+        variables.insert("id", "2".into());
+        let request =
+            necrassrs::Request::new("query GetTask($id: ID!) { task(id: $id) { title } }")
+                .with_operation_name("GetTask")
+                .with_variables(variables);
+
+        let response = run_in_process(&request, &context).await;
+        assert!(!response.has_errors(), "unexpected errors: {response:?}");
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            json!({ "data": { "task": { "title": "Implement the resolvers" } } }),
+        );
+    }
+
+    #[tokio::test]
+    async fn in_process_errors_classify_request_and_execution_failures() {
+        let context = Context {
+            board: Arc::new(Mutex::new(Board::seeded())),
+        };
+
+        let invalid = run_in_process(&necrassrs::Request::new("{ unknownField }"), &context).await;
+        assert!(
+            invalid.is_request_error(),
+            "expected request error: {invalid:?}"
+        );
+        assert!(invalid.has_errors());
+        assert_eq!(invalid.errors().len(), 1);
+        assert!(invalid.errors()[0].message.contains("unknownField"));
+
+        let failed = run_in_process(
+            &necrassrs::Request::new(r#"mutation { completeTask(id: "404") { id } }"#),
+            &context,
+        )
+        .await;
+        assert!(
+            failed.is_execution_error(),
+            "expected execution error: {failed:?}"
+        );
+        assert!(failed.has_errors());
+        assert_eq!(failed.errors().len(), 1);
+        assert_eq!(failed.errors()[0].message, "Task not found");
+        assert_eq!(serde_json::to_value(&failed).unwrap()["data"], Value::Null);
+    }
 }

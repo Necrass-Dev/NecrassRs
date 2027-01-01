@@ -56,6 +56,7 @@ export default defineConfig({
                 "docs/batch-loading",
                 "docs/relay",
                 "docs/subscriptions",
+                "docs/testing",
               ],
             },
             {
