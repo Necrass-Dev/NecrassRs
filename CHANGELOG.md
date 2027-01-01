@@ -1,10 +1,10 @@
 Changelog
 =========
 
-Unreleased
-----------
+Version 0.5.4
+-------------
 
-To be released.
+Released on January 1, 2027.
 
 ### necrassrs
 
