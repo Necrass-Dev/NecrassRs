@@ -216,10 +216,19 @@ impl Response {
         matches!(&self.0, ResponseKind::Execution(response) if !response.errors.is_empty())
     }
 
-    pub(crate) fn has_errors(&self) -> bool {
+    /// Whether this response is a request error or contains one or more execution errors.
+    pub fn has_errors(&self) -> bool {
         match &self.0 {
             ResponseKind::RequestError { .. } => true,
             ResponseKind::Execution(response) => !response.errors.is_empty(),
+        }
+    }
+
+    /// Returns the GraphQL errors attached to this response, if any.
+    pub fn errors(&self) -> &[GraphQLError] {
+        match &self.0 {
+            ResponseKind::RequestError { errors, .. } => errors,
+            ResponseKind::Execution(response) => &response.errors,
         }
     }
 
@@ -307,6 +316,25 @@ impl From<request::RequestError> for Response {
             response_stream_required: false,
             mutation_not_allowed: error.mutation_not_allowed,
         })
+    }
+}
+
+/// Formats the response for diagnostics without exposing internal wrapper types
+/// or request-error classification flags. The exact output format is not a
+/// serialization or parsing contract.
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("Response");
+        match &self.0 {
+            ResponseKind::RequestError { errors, .. } => {
+                debug.field("errors", errors);
+            }
+            ResponseKind::Execution(response) => {
+                debug.field("data", &response.data);
+                debug.field("errors", &response.errors);
+            }
+        }
+        debug.finish()
     }
 }
 

@@ -1,6 +1,20 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+To be released.
+
+### necrassrs
+
+ -  Added `std::fmt::Debug`, `Response::has_errors()`, and
+    `Response::errors()` for inspecting execution and subscription
+    responses in tests, plus the Testing guide. [[#168]]
+
+[#168]: https://github.com/Necrass-Dev/NecrassRs/issues/168
+
+
 Version 0.5.3
 -------------
 
